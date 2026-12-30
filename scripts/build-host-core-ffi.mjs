@@ -127,13 +127,26 @@ for (const target of requestedTargets) {
   }
 
   const targetEnvKey = target.replace(/-/g, '_')
+  const homeDir = os.homedir()
+  const remapFlags = [
+    `-C link-arg=-Wl,-z,max-page-size=16384`,
+    `--remap-path-prefix=${coreDir}=/src/tiny`,
+    `--remap-path-prefix=${homeDir}=/build`,
+  ]
+  const cargoHome = process.env.CARGO_HOME
+  if (cargoHome && !cargoHome.startsWith(homeDir)) {
+    remapFlags.push(`--remap-path-prefix=${cargoHome}=/cargo`)
+  }
+  const cPrefixFlags = `-ffile-prefix-map=${coreDir}=/src/tiny -ffile-prefix-map=${homeDir}=/build`
   const extraEnv = {
     [`CARGO_TARGET_${meta.cargoEnv}_LINKER`]: clang,
     [`CARGO_TARGET_${meta.cargoEnv}_AR`]: ar,
     [`CC_${targetEnvKey}`]: clang,
     [`CXX_${targetEnvKey}`]: clangxx,
     [`AR_${targetEnvKey}`]: ar,
-    [`CARGO_TARGET_${meta.cargoEnv}_RUSTFLAGS`]: '-C link-arg=-Wl,-z,max-page-size=16384',
+    [`CFLAGS_${targetEnvKey}`]: cPrefixFlags,
+    [`CXXFLAGS_${targetEnvKey}`]: cPrefixFlags,
+    [`CARGO_TARGET_${meta.cargoEnv}_RUSTFLAGS`]: remapFlags.join(' '),
   }
 
   run('cargo', ['build', '-p', 'tiny-host-core-ffi', '--target', target, '--release'], nativeDir, extraEnv)
