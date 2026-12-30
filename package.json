@@ -1,6 +1,6 @@
 {
   "name": "tiny-android",
-  "version": "0.1.0",
+  "version": "0.0.1",
   "private": true,
   "description": "TinyKit Android library, TinyHost Jetpack Compose app, and @tiny-devkit/host-android bundles",
   "scripts": {
@@ -13,7 +13,7 @@
     "android:device": "node scripts/device.mjs"
   },
   "devDependencies": {
-    "@tiny-devkit/compiler": "^0.1.0",
+    "@tiny-devkit/compiler": "^0.0.1",
     "esbuild": "^0.21.5"
   },
   "packageManager": "pnpm@12.30.1",
