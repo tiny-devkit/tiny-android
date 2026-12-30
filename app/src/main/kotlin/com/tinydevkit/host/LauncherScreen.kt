@@ -311,7 +311,7 @@ fun LauncherScreen(
                     )
                     Spacer(modifier = Modifier.height(3.dp))
                     Text(
-                        text = "渲染层 Android WebView / Skyline · 逻辑层 QuickJS · 最近 3 个会话保活",
+                        text = "渲染层 Android WebView / Skyline · 逻辑层 V8 · 最近 3 个会话保活",
                         fontSize = 11.sp,
                         color = Color(0xFF999999),
                     )

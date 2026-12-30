@@ -7,6 +7,7 @@
     "build:host": "pnpm --filter @tiny-devkit/host-android build",
     "android:assets": "node scripts/build.mjs",
     "android:host-core": "node scripts/build-host-core-ffi.mjs",
+    "android:v8": "node scripts/build-v8-jni.mjs",
     "android:flutter": "node scripts/build-flutter-aar.mjs",
     "android:test": "node scripts/test-tinykit.mjs",
     "android:device": "node scripts/device.mjs"

@@ -1,7 +1,7 @@
 package com.tinydevkit.tinykit
 
 import com.tinydevkit.tinykit.explorer.ExplorerTarget
-import com.tinydevkit.tinykit.service.QuickJsServiceEngine
+import com.tinydevkit.tinykit.service.AndroidCanvasTextMetrics
 import com.tinydevkit.tinykit.service.TinyBase64
 import com.tinydevkit.tinykit.skyline.SkylineBridgeCodec
 import com.tinydevkit.tinykit.skyline.SkylinePageCommandGateway
@@ -219,50 +219,9 @@ class TinyKitUnitTest {
     }
 
     @Test
-    fun quickJsServiceEngineRunsSyncHostCallAndFrameRoundTrip() {
-        val latch = CountDownLatch(1)
-        val receivedFrame = AtomicReference<String?>()
-        val errorRef = AtomicReference<String?>()
-
-        val engine = QuickJsServiceEngine(
-            textMeasurer = { _, text -> """{"width":${text.length * 8}}""" },
-        )
-        engine.onFrame = { frame ->
-            receivedFrame.set(frame)
-            latch.countDown()
-        }
-        engine.onError = { err ->
-            errorRef.set(err)
-            latch.countDown()
-        }
-
-        val miniEngineSource = """
-            const info = JSON.parse(__tinySyncHostCall('system.info', '{}'));
-            globalThis.__tinyReceiveFrame = (raw) => {
-                __tinySend(JSON.stringify({ echo: raw, platform: info.platform, appId: __TINY_ANDROID_APP__.appId }));
-            };
-        """.trimIndent()
-
-        engine.start(
-            engineSource = miniEngineSource,
-            appDataJson = """{"appId":"unit-test-app"}""",
-            hostInfoJson = """{"system":{"platform":"android"}}""",
-            syncHostCall = { method, _ ->
-                if (method == "system.info") """{"platform":"android","pixelRatio":3}""" else "{}"
-            },
-        )
-        engine.receiveFrame("hello-quickjs")
-
-        assertTrue("Timed out waiting for QuickJS frame", latch.await(10, TimeUnit.SECONDS))
-        engine.stop()
-
-        assertEquals(null, errorRef.get())
-        val frameStr = receivedFrame.get()
-        assertNotNull(frameStr)
-        val parsed = JSONObject(frameStr!!)
-        assertEquals("hello-quickjs", parsed.getString("echo"))
-        assertEquals("android", parsed.getString("platform"))
-        assertEquals("unit-test-app", parsed.getString("appId"))
+    fun canvasTextMetricsReturnsFallbackWidthOnJvm() {
+        val json = JSONObject(AndroidCanvasTextMetrics.measureJson("16px sans-serif", "Hello Tiny"))
+        assertTrue(json.getDouble("width") > 0.0)
     }
 
     @Test

@@ -1,3 +1,4 @@
-# TinyKit runtime keep rules are also propagated via :tinykit consumer-rules.pro.
--keep class kotlin.Unit { *; }
--keep class kotlin.UByteArray { *; }
+# TinyKit runtime keep rules are propagated via :tinykit consumer-rules.pro.
+-keep class com.tinydevkit.tinykit.service.V8Native { *; }
+-keep interface com.tinydevkit.tinykit.service.V8NativeCallback { *; }
+-keep class * implements com.tinydevkit.tinykit.service.V8NativeCallback { *; }

@@ -16,3 +16,4 @@ tinykit/src/main/java/uniffi/
 tinykit/src/main/assets/tiny-runtime/
 app/src/main/assets/tiny-apps/
 .DS_Store
+.cache/

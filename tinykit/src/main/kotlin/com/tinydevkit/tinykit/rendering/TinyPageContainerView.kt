@@ -25,6 +25,9 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.dynamicanimation.animation.DynamicAnimation
+import androidx.dynamicanimation.animation.SpringAnimation
+import androidx.dynamicanimation.animation.SpringForce
 import com.tinydevkit.tinykit.NavState
 import kotlin.math.abs
 
@@ -261,17 +264,40 @@ class TinyPageStackHost(context: Context) : FrameLayout(context) {
 
     private var lastWidth = 0
     private var lastHeight = 0
-    private var activeAnimator: AnimatorSet? = null
+    private var activeFadeAnimator: AnimatorSet? = null
+    private val activeSprings = mutableListOf<SpringAnimation>()
 
     // Interactive left-edge swipe-back state
     private var trackingEdge = false
     private var draggingBack = false
     private var downX = 0f
     private var downY = 0f
+    private var lastReleaseVelocityX = 0f
     private var velocityTracker: VelocityTracker? = null
     private var dragTopView: View? = null
     private var dragUnderView: View? = null
     private var pendingCommitResetRunnable: Runnable? = null
+
+    private fun isTransitionActive(): Boolean =
+        activeFadeAnimator != null || activeSprings.isNotEmpty()
+
+    private fun cancelActiveTransitions() {
+        activeFadeAnimator?.cancel()
+        activeFadeAnimator = null
+        if (activeSprings.isNotEmpty()) {
+            val copy = activeSprings.toList()
+            activeSprings.clear()
+            for (s in copy) s.cancel()
+        }
+    }
+
+    private fun setHardwareLayer(view: View?, enabled: Boolean) {
+        view ?: return
+        val target = if (enabled) View.LAYER_TYPE_HARDWARE else View.LAYER_TYPE_NONE
+        if (view.layerType != target) {
+            view.setLayerType(target, null)
+        }
+    }
 
     init {
         setBackgroundColor(Color.WHITE)
@@ -322,33 +348,85 @@ class TinyPageStackHost(context: Context) : FrameLayout(context) {
         onComplete: () -> Unit,
     ) {
         cancelPendingCommitReset()
-        activeAnimator?.cancel()
+        cancelActiveTransitions()
         val w = (width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels).toFloat()
+        val releaseVx = if (interactive) lastReleaseVelocityX else 0f
+        lastReleaseVelocityX = 0f
 
         newView.visibility = View.VISIBLE
         newView.alpha = 1f
 
-        val anims = mutableListOf<Animator>()
-        when (kind) {
-            TransitionKind.FADE -> {
-                newView.translationX = 0f
-                newView.elevation = 0f
-                newView.alpha = 0f
-                newView.bringToFront()
-                anims += ObjectAnimator.ofFloat(newView, View.ALPHA, 0f, 1f)
-                if (oldView != null && oldView !== newView) {
-                    oldView.elevation = 0f
-                    anims += ObjectAnimator.ofFloat(oldView, View.ALPHA, oldView.alpha, 0f)
-                }
+        if (kind == TransitionKind.FADE) {
+            val anims = mutableListOf<Animator>()
+            newView.translationX = 0f
+            newView.elevation = 0f
+            newView.alpha = 0f
+            newView.bringToFront()
+            anims += ObjectAnimator.ofFloat(newView, View.ALPHA, 0f, 1f)
+            if (oldView != null && oldView !== newView) {
+                oldView.elevation = 0f
+                anims += ObjectAnimator.ofFloat(oldView, View.ALPHA, oldView.alpha, 0f)
             }
+            val set = AnimatorSet().apply {
+                playTogether(anims)
+                duration = 200L
+                interpolator = this@TinyPageStackHost.interpolator
+                addListener(object : AnimatorListenerAdapter() {
+                    private var cancelled = false
+                    override fun onAnimationCancel(animation: Animator) { cancelled = true }
+                    override fun onAnimationEnd(animation: Animator) {
+                        if (activeFadeAnimator === this@apply) activeFadeAnimator = null
+                        oldView?.translationX = 0f
+                        oldView?.alpha = 1f
+                        oldView?.elevation = 0f
+                        newView.translationX = 0f
+                        newView.alpha = 1f
+                        newView.elevation = 0f
+                        if (!cancelled) newView.bringToFront()
+                        onComplete()
+                    }
+                })
+            }
+            activeFadeAnimator = set
+            set.start()
+            return
+        }
+
+        // Critically-damped Spring physics for PUSH and POP (matching iOS UINavigationController)
+        val stiffness = if (interactive) 480f else 420f
+        val finish: (Boolean) -> Unit = { cancelled ->
+            setHardwareLayer(oldView, false)
+            setHardwareLayer(newView, false)
+            oldView?.translationX = 0f
+            oldView?.alpha = 1f
+            oldView?.elevation = 0f
+            newView.translationX = 0f
+            newView.alpha = 1f
+            newView.elevation = 0f
+            if (!cancelled) {
+                newView.bringToFront()
+            }
+            onComplete()
+        }
+
+        val springs = mutableListOf<SpringAnimation>()
+        when (kind) {
             TransitionKind.PUSH -> {
                 newView.translationX = w
                 newView.elevation = slideElevationPx
                 newView.bringToFront()
-                anims += ObjectAnimator.ofFloat(newView, View.TRANSLATION_X, w, 0f)
+                setHardwareLayer(newView, true)
+                setHardwareLayer(oldView, true)
+                springs += SpringAnimation(newView, DynamicAnimation.TRANSLATION_X, 0f).apply {
+                    spring.dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY
+                    spring.stiffness = stiffness
+                }
                 if (oldView != null && oldView !== newView) {
                     oldView.elevation = 0f
-                    anims += ObjectAnimator.ofFloat(oldView, View.TRANSLATION_X, oldView.translationX, -w * 0.32f)
+                    springs += SpringAnimation(oldView, DynamicAnimation.TRANSLATION_X, -w * 0.32f).apply {
+                        spring.dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY
+                        spring.stiffness = stiffness
+                    }
                 }
             }
             TransitionKind.POP -> {
@@ -358,57 +436,57 @@ class TinyPageStackHost(context: Context) : FrameLayout(context) {
                     }
                     newView.elevation = 0f
                     oldView.elevation = slideElevationPx
-                    // Keep outgoing view above incoming view during pop slide
                     val oldIndex = indexOfChild(oldView)
                     if (oldIndex >= 0) {
                         removeView(newView)
                         addView(newView, oldIndex)
                     }
-                    anims += ObjectAnimator.ofFloat(newView, View.TRANSLATION_X, newView.translationX, 0f)
-                    anims += ObjectAnimator.ofFloat(oldView, View.TRANSLATION_X, oldView.translationX, w)
+                    setHardwareLayer(newView, true)
+                    setHardwareLayer(oldView, true)
+                    springs += SpringAnimation(oldView, DynamicAnimation.TRANSLATION_X, w).apply {
+                        spring.dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY
+                        spring.stiffness = stiffness
+                        if (releaseVx > 0f) setStartVelocity(releaseVx)
+                    }
+                    springs += SpringAnimation(newView, DynamicAnimation.TRANSLATION_X, 0f).apply {
+                        spring.dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY
+                        spring.stiffness = stiffness
+                        if (releaseVx > 0f) setStartVelocity(releaseVx * 0.32f)
+                    }
                 } else {
                     newView.translationX = 0f
                     newView.elevation = 0f
                     newView.bringToFront()
                 }
             }
+            TransitionKind.FADE -> Unit
         }
 
-        if (anims.isEmpty()) {
-            onComplete()
+        if (springs.isEmpty()) {
+            finish(false)
             return
         }
 
-        val set = AnimatorSet().apply {
-            playTogether(anims)
-            duration = if (interactive) 220L else 300L
-            interpolator = this@TinyPageStackHost.interpolator
-            addListener(object : AnimatorListenerAdapter() {
-                private var cancelled = false
-                override fun onAnimationCancel(animation: Animator) {
-                    cancelled = true
+        var remaining = springs.size
+        var anyCancelled = false
+        for (springAnim in springs) {
+            springAnim.addEndListener { anim, canceled, _, _ ->
+                activeSprings.remove(anim)
+                if (canceled) anyCancelled = true
+                remaining -= 1
+                if (remaining == 0) {
+                    finish(anyCancelled)
                 }
-                override fun onAnimationEnd(animation: Animator) {
-                    if (activeAnimator === this@apply) activeAnimator = null
-                    oldView?.translationX = 0f
-                    oldView?.alpha = 1f
-                    oldView?.elevation = 0f
-                    newView.translationX = 0f
-                    newView.alpha = 1f
-                    newView.elevation = 0f
-                    if (!cancelled) {
-                        newView.bringToFront()
-                    }
-                    onComplete()
-                }
-            })
+            }
+            activeSprings.add(springAnim)
         }
-        activeAnimator = set
-        set.start()
+        for (springAnim in springs) {
+            springAnim.start()
+        }
     }
 
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
-        if (activeAnimator != null) return false
+        if (isTransitionActive()) return false
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 trackingEdge = ev.x <= edgeWidthPx && (canInteractivePop?.invoke() == true)
@@ -483,42 +561,58 @@ class TinyPageStackHost(context: Context) : FrameLayout(context) {
                 dragUnderView = null
 
                 if (shouldPop) {
+                    lastReleaseVelocityX = vx.coerceAtLeast(0f)
                     // Safety fallback matching iOS: if navigateBack doesn't transition within 800ms, snap back cleanly.
                     cancelPendingCommitReset()
                     val resetRunnable = Runnable {
                         pendingCommitResetRunnable = null
-                        snapBackInteractiveViews(top, under, w)
+                        snapBackInteractiveViews(top, under, w, 0f)
                         onInteractivePopCancelled?.invoke()
                     }
                     pendingCommitResetRunnable = resetRunnable
                     postDelayed(resetRunnable, 800L)
                     onInteractivePopCommit?.invoke()
                 } else {
-                    snapBackInteractiveViews(top, under, w)
+                    snapBackInteractiveViews(top, under, w, vx)
                 }
             }
         }
         return true
     }
 
-    private fun snapBackInteractiveViews(top: View, under: View, w: Float) {
-        AnimatorSet().apply {
-            playTogether(
-                ObjectAnimator.ofFloat(top, View.TRANSLATION_X, top.translationX, 0f),
-                ObjectAnimator.ofFloat(under, View.TRANSLATION_X, under.translationX, -w * 0.32f),
-            )
-            duration = 200L
-            interpolator = this@TinyPageStackHost.interpolator
-            addListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: Animator) {
-                    top.translationX = 0f
-                    top.elevation = 0f
-                    under.translationX = 0f
-                    under.visibility = View.INVISIBLE
-                }
-            })
-            start()
+    private fun snapBackInteractiveViews(top: View, under: View, w: Float, startVelocityX: Float) {
+        cancelActiveTransitions()
+        setHardwareLayer(top, true)
+        setHardwareLayer(under, true)
+        val topSpring = SpringAnimation(top, DynamicAnimation.TRANSLATION_X, 0f).apply {
+            spring.dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY
+            spring.stiffness = 500f
+            setStartVelocity(startVelocityX)
         }
+        val underSpring = SpringAnimation(under, DynamicAnimation.TRANSLATION_X, -w * 0.32f).apply {
+            spring.dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY
+            spring.stiffness = 500f
+            setStartVelocity(startVelocityX * 0.32f)
+        }
+        var remaining = 2
+        val onEnd = DynamicAnimation.OnAnimationEndListener { anim, _, _, _ ->
+            activeSprings.remove(anim)
+            remaining -= 1
+            if (remaining == 0) {
+                setHardwareLayer(top, false)
+                setHardwareLayer(under, false)
+                top.translationX = 0f
+                top.elevation = 0f
+                under.translationX = 0f
+                under.visibility = View.INVISIBLE
+            }
+        }
+        topSpring.addEndListener(onEnd)
+        underSpring.addEndListener(onEnd)
+        activeSprings.add(topSpring)
+        activeSprings.add(underSpring)
+        topSpring.start()
+        underSpring.start()
     }
 
     private fun cancelPendingCommitReset() {
@@ -528,8 +622,7 @@ class TinyPageStackHost(context: Context) : FrameLayout(context) {
 
     fun clearAll() {
         cancelPendingCommitReset()
-        activeAnimator?.cancel()
-        activeAnimator = null
+        cancelActiveTransitions()
         draggingBack = false
         trackingEdge = false
         dragTopView = null

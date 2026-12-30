@@ -19,6 +19,8 @@ import com.tinydevkit.tinykit.AppInfo
 import com.tinydevkit.tinykit.TinyProgram
 import com.tinydevkit.tinykit.TinySessionPool
 import com.tinydevkit.tinykit.explorer.RemoteProgramLoader
+import com.tinydevkit.tinykit.rendering.WebViewRenderPool
+import com.tinydevkit.tinykit.skyline.SkylineEnginePool
 import com.tinydevkit.tinykit.ui.TinyProgramView
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -70,6 +72,10 @@ class MainActivity : ComponentActivity() {
                 openBundledApp(target)
             }
         }
+
+        // Prewarm 1 idle WebView + Flutter Skyline EngineGroup on main-thread idle so first launch & page push are instant.
+        WebViewRenderPool.warmUp(this, bundledAssetProvider)
+        SkylineEnginePool.warmUp(this)
 
         setContent {
             val current = activeProgram
@@ -339,6 +345,9 @@ class MainActivity : ComponentActivity() {
             sessionPool.evictAllExcept(keep)
             sessionLookup.keys.filter { it != keep }.forEach { sessionLookup.remove(it) }
             poolRevision++
+            if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+                WebViewRenderPool.clear()
+            }
         }
     }
 
@@ -347,6 +356,7 @@ class MainActivity : ComponentActivity() {
         remoteLoader.disconnect()
         sessionPool.clear()
         sessionLookup.clear()
+        WebViewRenderPool.clear()
         super.onDestroy()
     }
 }

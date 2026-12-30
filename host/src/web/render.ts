@@ -334,6 +334,7 @@ if (!supportsCssWhere) {
 type NativeRenderWindow = Window & {
   __tinyRenderReceive?: (raw: string) => void
   __tinyRenderHostEvent?: (event: string | { name?: string; payload?: unknown }) => void
+  __tinyRenderBindPage?: (appId: string, pageId: string) => void
   TinyAndroidRender?: {
     postMessage(json: string): void
   }
@@ -465,11 +466,10 @@ function bootNativeRenderEntry(options: {
 }
 
 const params = new URLSearchParams(window.location.search)
-const appId = params.get('app') ?? ''
-const assetsBase = new URL(
-  `../apps/${encodeURIComponent(appId)}/assets/`,
-  window.location.href,
-).href
+let currentAppId = params.get('app') ?? ''
+let currentAssetsBase = currentAppId
+  ? new URL(`../apps/${encodeURIComponent(currentAppId)}/assets/`, window.location.href).href
+  : ''
 
 installRemoteCanvas()
 
@@ -489,7 +489,7 @@ const entry = createGlassRenderEntry({
   resolveAssetUrl: (src, sourcePath) => {
     const reference = resolveAssetReference(sourcePath || '', src)
     if (!reference) return undefined
-    return assetsBase
+    return currentAssetsBase
       + reference.path.split('/').map(encodeURIComponent).join('/')
       + reference.suffix
   },
@@ -497,7 +497,28 @@ const entry = createGlassRenderEntry({
 
 entry.prepare?.()
 const renderer = entry.createRenderer()
-bootNativeRenderEntry({
-  pageId: params.get('pageId') ?? undefined,
-  renderer,
-})
+
+let booted = false
+const bindAndBoot = (appId: string, pageId?: string) => {
+  if (booted) return
+  booted = true
+  currentAppId = appId
+  currentAssetsBase = new URL(
+    `../apps/${encodeURIComponent(appId)}/assets/`,
+    window.location.href,
+  ).href
+  bootNativeRenderEntry({
+    pageId: pageId || undefined,
+    renderer,
+  })
+}
+
+;(window as NativeRenderWindow).__tinyRenderBindPage = (appId: string, pageId: string) => {
+  bindAndBoot(appId, pageId)
+}
+
+if (params.get('prewarm') === '1' && !currentAppId) {
+  postNative({ type: 'prewarmed' })
+} else {
+  bindAndBoot(currentAppId, params.get('pageId') ?? undefined)
+}

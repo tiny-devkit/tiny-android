@@ -2,8 +2,7 @@ package com.tinydevkit.tinykit.service
 
 /**
  * Engine-agnostic service thread runtime interface.
- * Default implementation uses QuickJS (`QuickJsServiceEngine`); alternative engines
- * (e.g., PrimJS or V8) can be swapped in without touching `HostCoreRuntime`.
+ * Default implementation uses Google V8 11.0 (`V8ServiceEngine`) via C++ JNI + V8 Code Cache.
  */
 interface JsServiceRuntime {
     var onFrame: ((String) -> Unit)?

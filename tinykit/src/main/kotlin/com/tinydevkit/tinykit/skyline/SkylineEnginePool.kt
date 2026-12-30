@@ -2,6 +2,8 @@ package com.tinydevkit.tinykit.skyline
 
 import android.content.Context
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import com.tinydevkit.tinykit.service.SkylineServiceBridgeHandler
 import io.flutter.FlutterInjector
 import io.flutter.embedding.engine.FlutterEngineGroup
@@ -21,11 +23,40 @@ import java.util.concurrent.ConcurrentHashMap
 object SkylineEnginePool {
     data class PageRoute(val windowId: Int, val numericPageId: Int)
 
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var engineGroup: FlutterEngineGroup? = null
+    @Volatile
+    private var warmUpStarted = false
     private var tracingEnabled = false
     private val drainedSpans = mutableListOf<Any>()
     private val pageRoutes = ConcurrentHashMap<String, PageRoute>()
     private val queuedOps = ConcurrentHashMap<String, MutableList<ByteArray>>()
+
+    /**
+     * Asynchronously warm up `FlutterLoader` and `FlutterEngineGroup` on app idle so
+     * the first Skyline page opens without stalling the main UI thread.
+     */
+    fun warmUp(context: Context) {
+        if (warmUpStarted || engineGroup != null) return
+        warmUpStarted = true
+        val appContext = context.applicationContext
+        mainHandler.post {
+            Looper.myQueue().addIdleHandler {
+                runCatching {
+                    val loader = FlutterInjector.instance().flutterLoader()
+                    loader.startInitialization(appContext)
+                    loader.ensureInitializationCompleteAsync(appContext, null, mainHandler) {
+                        runCatching {
+                            if (engineGroup == null) {
+                                engineGroup = FlutterEngineGroup(appContext)
+                            }
+                        }
+                    }
+                }
+                false
+            }
+        }
+    }
 
     @Synchronized
     private fun ensureEngineGroup(context: Context): FlutterEngineGroup {

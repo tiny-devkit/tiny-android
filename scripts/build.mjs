@@ -122,6 +122,20 @@ async function ensureHostCoreFfi() {
   run('node', [path.join(androidDir, 'scripts/build-host-core-ffi.mjs')])
 }
 
+async function ensureV8Jni() {
+  const soPath = path.join(androidDir, 'tinykit/src/main/jniLibs/arm64-v8a/libtiny_v8_jni.so')
+  const vmPath = path.join(androidDir, 'tinykit/src/main/jniLibs/arm64-v8a/libv8android.so')
+  const cppPath = path.join(androidDir, 'tinykit/src/main/cpp/tiny_v8_jni.cpp')
+  const stale = !fs.existsSync(soPath)
+    || !fs.existsSync(vmPath)
+    || (fs.existsSync(cppPath) && fs.statSync(cppPath).mtimeMs > fs.statSync(soPath).mtimeMs)
+  if (!process.argv.includes('--force-native') && !stale) {
+    console.log('  reusing existing V8 Android JNI libraries')
+    return
+  }
+  run('node', [path.join(androidDir, 'scripts/build-v8-jni.mjs')])
+}
+
 function newestMtimeIn(dirOrFile) {
   if (!fs.existsSync(dirOrFile)) return 0
   const stat = fs.statSync(dirOrFile)
@@ -277,6 +291,7 @@ if (!skipPackages) {
 }
 if (!skipNative) {
   await ensureHostCoreFfi()
+  await ensureV8Jni()
 }
 if (!skipFlutter) {
   await ensureFlutterAar()

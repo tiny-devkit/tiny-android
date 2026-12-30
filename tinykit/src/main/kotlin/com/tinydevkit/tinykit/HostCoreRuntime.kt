@@ -22,8 +22,8 @@ import com.tinydevkit.tinykit.rendering.TinyPageStackHost
 import com.tinydevkit.tinykit.rendering.TinyRenderSurface
 import com.tinydevkit.tinykit.rendering.WebViewRenderSurface
 import com.tinydevkit.tinykit.service.JsServiceRuntime
-import com.tinydevkit.tinykit.service.QuickJsServiceEngine
 import com.tinydevkit.tinykit.service.TinyBase64
+import com.tinydevkit.tinykit.service.V8ServiceEngine
 import com.tinydevkit.tinykit.skyline.SkylineEnginePool
 import com.tinydevkit.tinykit.skyline.SkylineRenderSurface
 import com.tinydevkit.tinykit.skyline.SkylineWindowSession
@@ -39,10 +39,11 @@ import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
- * Android host runtime orchestrator connecting UniFFI `RustHostCore`, QuickJS `ServiceEngine`,
+ * Android host runtime orchestrator connecting UniFFI `RustHostCore`, V8 `V8ServiceEngine`,
  * per-page `TinyPageContainerView` (`WebViewRenderSurface` / `SkylineRenderSurface`),
  * native push/pop/fade transitions, interactive swipe-back, and Android platform `wx.*` APIs.
  *
@@ -56,12 +57,19 @@ class HostCoreRuntime(
     private val smoke: Boolean = false,
     private val traceOnLaunch: Boolean = false,
     initialHostInfo: HostSystemInfo = HostSystemInfo.current(context),
-    private val serviceFactory: () -> JsServiceRuntime = { QuickJsServiceEngine() },
+    private val serviceFactory: () -> JsServiceRuntime = {
+        V8ServiceEngine(codeCacheDir = File(context.cacheDir, "tiny-v8-codecache"))
+    },
 ) : HostCoreActionSink {
 
     companion object {
         private const val TAG = "TinyHostCore"
         private const val MAX_STORAGE_BYTES = 10 * 1024 * 1024
+        private val startupIoExecutor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "tiny-host-startup-io").apply { isDaemon = true }
+        }
+        @Volatile
+        private var cachedServiceEngineSource: String? = null
     }
 
     var onUIState: ((HostUIState) -> Unit)? = null
@@ -130,64 +138,91 @@ class HostCoreRuntime(
 
     fun start() {
         check(!closed) { "HostCoreRuntime already closed" }
-        val appDataJson = assetProvider.readAppText(app.id, "app-data.json")
-            ?: error("Missing app-data.json for ${app.id}")
-        val appData = JSONObject(appDataJson)
-        val manifest = appData.optJSONObject("manifest")
-            ?: error("app-data.json missing manifest for ${app.id}")
-        manifestObj = manifest
-        val engineSource = assetProvider.readRuntimeText("service-engine.js")
+        val hostInfoJson = hostInfo.toHostInfoJson().toString()
+        val targetAppId = app.id
+        val configuredFirstPage = app.firstPage
 
-        val initialPath = app.firstPage.ifEmpty {
-            manifest.optJSONArray("pages")?.optJSONObject(0)?.optString("path").orEmpty()
-        }
+        // Offload heavy asset reads, JSON parsing, and Skyline asset extraction off the main UI thread.
+        startupIoExecutor.execute {
+            if (closed) return@execute
+            try {
+                val appDataJson = assetProvider.readAppText(targetAppId, "app-data.json")
+                    ?: error("Missing app-data.json for $targetAppId")
+                val appData = JSONObject(appDataJson)
+                val manifest = appData.optJSONObject("manifest")
+                    ?: error("app-data.json missing manifest for $targetAppId")
+                val engineSource = cachedServiceEngineSource ?: assetProvider.readRuntimeText("service-engine.js").also {
+                    cachedServiceEngineSource = it
+                }
+                val initialPath = configuredFirstPage.ifEmpty {
+                    manifest.optJSONArray("pages")?.optJSONObject(0)?.optString("path").orEmpty()
+                }
+                val config = JSONObject().apply {
+                    put("appId", targetAppId)
+                    put("manifest", manifest)
+                    put("initialPath", initialPath)
+                    put("maxPageStack", 10)
+                }
 
-        val config = JSONObject().apply {
-            put("appId", app.id)
-            put("manifest", manifest)
-            put("initialPath", initialPath)
-            put("maxPageStack", 10)
-        }
-        val coreSession = HostCoreSession.create(config, this)
-        session = coreSession
+                // Start V8 JS thread in parallel while extracting Skyline assets & initializing HostCore.
+                val jsRuntime = serviceFactory()
+                jsRuntime.onFrame = { frame ->
+                    mainHandler.post {
+                        if (!closed) {
+                            runCatching { session?.receiveServiceFrame(frame) }
+                                .onFailure { reportError("HostCore serviceFrame failed: ${it.message}") }
+                        }
+                    }
+                }
+                jsRuntime.onLog = { level, message ->
+                    when (level) {
+                        "error" -> Log.e(TAG, "[js:$targetAppId] $message")
+                        "warn" -> Log.w(TAG, "[js:$targetAppId] $message")
+                        else -> Log.d(TAG, "[js:$targetAppId] $message")
+                    }
+                }
+                jsRuntime.onError = { message ->
+                    mainHandler.post { reportError(message) }
+                }
+                jsRuntime.onCanvas = { payload ->
+                    mainHandler.post { dispatchCanvasPayload(payload) }
+                }
 
-        val jsRuntime = serviceFactory()
-        jsRuntime.onFrame = { frame ->
-            mainHandler.post {
+                if (closed) return@execute
+                service = jsRuntime
+                jsRuntime.start(
+                    engineSource = engineSource,
+                    appDataJson = appDataJson,
+                    hostInfoJson = hostInfoJson,
+                    syncHostCall = { method, payloadJson -> handleSyncHostCall(method, payloadJson) },
+                    skylineBridge = SkylineEnginePool.createServiceBridgeHandler(),
+                )
+
+                // Pre-extract app assets on background I/O so first Skyline page never blocks UI thread.
+                runCatching { assetProvider.ensureExtractedAppRoot(targetAppId) }
+
+                mainHandler.post {
+                    if (closed) {
+                        jsRuntime.stop()
+                        return@post
+                    }
+                    manifestObj = manifest
+                    val coreSession = HostCoreSession.create(config, this@HostCoreRuntime)
+                    session = coreSession
+                    if (traceOnLaunch) {
+                        startTrace()
+                    }
+                    coreSession.start()
+                    Log.i(TAG, "started $targetAppId initialPath=$initialPath (V8)")
+                }
+            } catch (t: Throwable) {
                 if (!closed) {
-                    runCatching { session?.receiveServiceFrame(frame) }
-                        .onFailure { reportError("HostCore serviceFrame failed: ${it.message}") }
+                    mainHandler.post {
+                        reportError("Mini-program startup failed: ${t.message ?: t}")
+                    }
                 }
             }
         }
-        jsRuntime.onLog = { level, message ->
-            when (level) {
-                "error" -> Log.e(TAG, "[js:${app.id}] $message")
-                "warn" -> Log.w(TAG, "[js:${app.id}] $message")
-                else -> Log.d(TAG, "[js:${app.id}] $message")
-            }
-        }
-        jsRuntime.onError = { message ->
-            mainHandler.post { reportError(message) }
-        }
-        jsRuntime.onCanvas = { payload ->
-            mainHandler.post { dispatchCanvasPayload(payload) }
-        }
-        service = jsRuntime
-
-        jsRuntime.start(
-            engineSource = engineSource,
-            appDataJson = appDataJson,
-            hostInfoJson = hostInfo.toHostInfoJson().toString(),
-            syncHostCall = { method, payloadJson -> handleSyncHostCall(method, payloadJson) },
-            skylineBridge = SkylineEnginePool.createServiceBridgeHandler(),
-        )
-
-        if (traceOnLaunch) {
-            startTrace()
-        }
-        coreSession.start()
-        Log.i(TAG, "started ${app.id} initialPath=$initialPath")
     }
 
     fun updateWindowSize(widthDp: Double, heightDp: Double) {

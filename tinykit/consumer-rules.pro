@@ -3,9 +3,9 @@
 -keep class * implements com.sun.jna.Library { *; }
 -keep class * implements com.sun.jna.Callback { *; }
 -keep class com.tinydevkit.tinykit.skyline.** { *; }
--keep class com.dokar.quickjs.** { *; }
--keep class kotlin.Unit { *; }
--keep class kotlin.UByteArray { *; }
+-keep class com.tinydevkit.tinykit.service.V8Native { *; }
+-keep interface com.tinydevkit.tinykit.service.V8NativeCallback { *; }
+-keep class * implements com.tinydevkit.tinykit.service.V8NativeCallback { *; }
 -keep class io.flutter.** { *; }
 -keepclassmembers class * {
     @android.webkit.JavascriptInterface <methods>;
