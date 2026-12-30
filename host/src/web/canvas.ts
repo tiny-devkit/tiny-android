@@ -125,7 +125,12 @@ function applyCommand(surface: Surface, command: CanvasCommand, record = true): 
     const image = new Image()
     image.onload = () => { surface.images.set(command.imageId!, image) }
     image.onerror = () => { console.warn(`[tiny android] canvas image failed: ${command.src}`) }
-    image.src = command.src
+    const src = command.src.startsWith('tinyapp://app/')
+      ? `https://tinyapp.local/${command.src.slice('tinyapp://app/'.length)}`
+      : command.src.startsWith('tinyapp://')
+        ? `https://tinyapp.local/${command.src.slice('tinyapp://'.length)}`
+        : command.src
+    image.src = src
     return
   }
 

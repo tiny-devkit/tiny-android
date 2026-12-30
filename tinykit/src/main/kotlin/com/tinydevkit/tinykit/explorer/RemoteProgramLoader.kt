@@ -222,7 +222,7 @@ class RemoteProgramLoader(
             put("serviceSource", serviceSource)
             put("subPackageSources", JSONObject())
             put("styles", stylesMap)
-            put("assetsBase", "https://tinyapp.local/apps/$appId/assets/")
+            put("assetsBase", "tinyapp://app/apps/$appId/assets/")
         }
         writeFile(File(appDir, "app-data.json"), appData.toString().toByteArray(Charsets.UTF_8))
 

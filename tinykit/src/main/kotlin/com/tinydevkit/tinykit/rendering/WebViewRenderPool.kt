@@ -196,7 +196,7 @@ object WebViewRenderPool {
                     request: WebResourceRequest,
                 ): WebResourceResponse? {
                     val uri = request.url ?: return null
-                    if (uri.host != HOST) return null
+                    if (uri.host != HOST && uri.scheme != "tinyapp") return null
                     val provider = holderRef?.delegate?.assetProvider
                         ?: holderRef?.fallbackAssetProvider
                         ?: assetProvider

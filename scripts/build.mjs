@@ -243,7 +243,7 @@ async function buildApp(appDef) {
     serviceSource,
     subPackageSources,
     styles,
-    assetsBase: `https://tinyapp.local/apps/${appDef.id}/assets/`,
+    assetsBase: `tinyapp://app/apps/${appDef.id}/assets/`,
   }
   await fsp.writeFile(
     path.join(appOutputDir, 'app-data.json'),
