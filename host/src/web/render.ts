@@ -116,6 +116,221 @@ for (const proto of [Element.prototype, Document.prototype, DocumentFragment.pro
   }
 }
 
+// Chrome 62–87 Android WebViews do not support CSS `:where()` (added in Chrome 88).
+// `@tiny-devkit/stylesheet-compiler` scopes tag and universal rules with `:where(...)`,
+// which older WebViews silently discard (breaking e.g. `<icon>` `i { font-family: weui }`).
+function splitTopLevelCommas(input: string): string[] {
+  const parts: string[] = []
+  let depthParen = 0
+  let depthBracket = 0
+  let quote = ''
+  let start = 0
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i]!
+    if (quote) {
+      if (ch === '\\') i++
+      else if (ch === quote) quote = ''
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+    } else if (ch === '(') {
+      depthParen++
+    } else if (ch === ')') {
+      if (depthParen > 0) depthParen--
+    } else if (ch === '[') {
+      depthBracket++
+    } else if (ch === ']') {
+      if (depthBracket > 0) depthBracket--
+    } else if (ch === ',' && depthParen === 0 && depthBracket === 0) {
+      parts.push(input.slice(start, i))
+      start = i + 1
+    }
+  }
+  parts.push(input.slice(start))
+  return parts
+}
+
+function expandWhereInSelectorList(prelude: string): string {
+  if (!prelude.includes(':where(')) return prelude
+  const queue = splitTopLevelCommas(prelude).map((s) => s.trim()).filter(Boolean)
+  const out: string[] = []
+  while (queue.length > 0) {
+    const sel = queue.shift()!
+    const idx = sel.indexOf(':where(')
+    if (idx === -1) {
+      out.push(sel)
+      continue
+    }
+    let depth = 0
+    let quote = ''
+    let close = -1
+    for (let i = idx + 6; i < sel.length; i++) {
+      const ch = sel[i]!
+      if (quote) {
+        if (ch === '\\') i++
+        else if (ch === quote) quote = ''
+        continue
+      }
+      if (ch === '"' || ch === "'") quote = ch
+      else if (ch === '(') depth++
+      else if (ch === ')') {
+        depth--
+        if (depth === 0) {
+          close = i
+          break
+        }
+      }
+    }
+    if (close === -1) {
+      out.push(sel)
+      continue
+    }
+    const prefix = sel.slice(0, idx)
+    const inner = sel.slice(idx + 7, close)
+    const suffix = sel.slice(close + 1)
+    const branches = splitTopLevelCommas(inner).map((s) => s.trim()).filter(Boolean)
+    if (branches.length === 0) {
+      queue.unshift(prefix + suffix)
+    } else {
+      for (let b = branches.length - 1; b >= 0; b--) {
+        queue.unshift(prefix + branches[b]! + suffix)
+      }
+    }
+  }
+  return out.join(', ')
+}
+
+function rewriteLegacyWhereCss(css: string): string {
+  if (!css.includes(':where(')) return css
+  let out = ''
+  let i = 0
+  const n = css.length
+  const findBlockEnd = (openIdx: number): number => {
+    let depth = 0
+    let quote = ''
+    for (let j = openIdx; j < n; j++) {
+      const ch = css[j]!
+      if (quote) {
+        if (ch === '\\') j++
+        else if (ch === quote) quote = ''
+        continue
+      }
+      if (ch === '/' && css[j + 1] === '*') {
+        const end = css.indexOf('*/', j + 2)
+        j = end === -1 ? n - 1 : end + 1
+        continue
+      }
+      if (ch === '"' || ch === "'") quote = ch
+      else if (ch === '{') depth++
+      else if (ch === '}') {
+        depth--
+        if (depth === 0) return j
+      }
+    }
+    return n - 1
+  }
+
+  while (i < n) {
+    // Skip whitespace & comments
+    const wsStart = i
+    while (i < n) {
+      const ch = css[i]!
+      if (ch === '/' && css[i + 1] === '*') {
+        const end = css.indexOf('*/', i + 2)
+        i = end === -1 ? n : end + 2
+      } else if (/\s/.test(ch)) {
+        i++
+      } else {
+        break
+      }
+    }
+    out += css.slice(wsStart, i)
+    if (i >= n) break
+
+    // Read prelude up to '{' or ';'
+    const preludeStart = i
+    let quote = ''
+    let delim = ''
+    while (i < n) {
+      const ch = css[i]!
+      if (quote) {
+        if (ch === '\\') i++
+        else if (ch === quote) quote = ''
+        i++
+        continue
+      }
+      if (ch === '/' && css[i + 1] === '*') {
+        const end = css.indexOf('*/', i + 2)
+        i = end === -1 ? n : end + 2
+        continue
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch
+        i++
+        continue
+      }
+      if (ch === '{' || ch === ';') {
+        delim = ch
+        break
+      }
+      i++
+    }
+    const prelude = css.slice(preludeStart, i)
+    if (delim === ';') {
+      out += prelude + ';'
+      i++
+      continue
+    }
+    if (delim !== '{') {
+      out += prelude
+      break
+    }
+    const closeIdx = findBlockEnd(i)
+    const body = css.slice(i + 1, closeIdx)
+    const trimmed = prelude.trimStart()
+    if (trimmed.startsWith('@')) {
+      const atName = trimmed.match(/^@([-\w]+)/)?.[1]?.toLowerCase() ?? ''
+      if (
+        atName === 'media'
+        || atName === 'supports'
+        || atName === 'layer'
+        || atName === 'container'
+        || atName === 'document'
+      ) {
+        out += prelude + '{' + rewriteLegacyWhereCss(body) + '}'
+      } else {
+        out += prelude + '{' + body + '}'
+      }
+    } else {
+      out += expandWhereInSelectorList(prelude) + '{' + body + '}'
+    }
+    i = closeIdx + 1
+  }
+  return out
+}
+
+const supportsCssWhere = typeof CSS !== 'undefined'
+  && typeof CSS.supports === 'function'
+  && CSS.supports('selector(:where(a))')
+
+if (!supportsCssWhere) {
+  const nodeTextDesc = Object.getOwnPropertyDescriptor(Node.prototype, 'textContent')
+  if (nodeTextDesc?.get && nodeTextDesc?.set) {
+    Object.defineProperty(HTMLStyleElement.prototype, 'textContent', {
+      configurable: true,
+      enumerable: nodeTextDesc.enumerable ?? true,
+      get() {
+        return nodeTextDesc.get!.call(this)
+      },
+      set(value: string | null) {
+        const next = typeof value === 'string' ? rewriteLegacyWhereCss(value) : value
+        nodeTextDesc.set!.call(this, next)
+      },
+    })
+  }
+}
+
 type NativeRenderWindow = Window & {
   __tinyRenderReceive?: (raw: string) => void
   __tinyRenderHostEvent?: (event: string | { name?: string; payload?: unknown }) => void
