@@ -1,11 +1,16 @@
 package com.tinydevkit.tinykit
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.res.Configuration
 import android.os.Build
+import android.view.WindowInsets
+import android.view.WindowManager
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
+import kotlin.math.roundToInt
 
 data class AppInfo(
     val id: String,
@@ -57,6 +62,7 @@ data class HostSystemInfo(
     val windowWidth: Double,
     val windowHeight: Double,
     val statusBarHeight: Double,
+    val statusBarHeightPx: Int,
     val safeAreaTop: Double,
     val safeAreaBottom: Double,
     val theme: String,
@@ -78,8 +84,8 @@ data class HostSystemInfo(
         }
 
     fun withViewport(widthDp: Double, heightDp: Double): HostSystemInfo = copy(
-        windowWidth = if (widthDp > 0) widthDp else windowWidth,
-        windowHeight = if (heightDp > 0) heightDp else windowHeight,
+        windowWidth = if (widthDp > 0) widthDp.roundToInt().toDouble() else windowWidth,
+        windowHeight = if (heightDp > 0) heightDp.roundToInt().toDouble() else windowHeight,
     )
 
     fun toSystemInfoJson(): JSONObject = JSONObject().apply {
@@ -118,14 +124,69 @@ data class HostSystemInfo(
     }
 
     companion object {
+        private fun findActivity(context: Context): Activity? {
+            var current: Context? = context
+            while (current is ContextWrapper) {
+                if (current is Activity) return current
+                current = current.baseContext
+            }
+            return null
+        }
+
+        @Suppress("DEPRECATION")
         fun current(context: Context): HostSystemInfo {
             val metrics = context.resources.displayMetrics
             val density = metrics.density.toDouble().coerceAtLeast(1.0)
-            val screenW = metrics.widthPixels / density
-            val screenH = metrics.heightPixels / density
-            val statusBarResId = context.resources.getIdentifier("status_bar_height", "dimen", "android")
-            val statusBarPx = if (statusBarResId > 0) context.resources.getDimensionPixelSize(statusBarResId) else 0
-            val statusBarDp = (statusBarPx / density).let { if (it > 0) it else 24.0 }
+
+            var rawWidthPx = metrics.widthPixels
+            var rawHeightPx = metrics.heightPixels
+            var statusBarPx = 0
+            var navBarBottomPx = 0
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val wm = context.getSystemService(WindowManager::class.java)
+                val winMetrics = wm?.currentWindowMetrics
+                if (winMetrics != null) {
+                    val bounds = winMetrics.bounds
+                    if (bounds.width() > 0 && bounds.height() > 0) {
+                        rawWidthPx = bounds.width()
+                        rawHeightPx = bounds.height()
+                    }
+                    val topInsets = winMetrics.windowInsets.getInsetsIgnoringVisibility(
+                        WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout(),
+                    )
+                    statusBarPx = topInsets.top
+                    navBarBottomPx = winMetrics.windowInsets.getInsetsIgnoringVisibility(
+                        WindowInsets.Type.navigationBars(),
+                    ).bottom
+                }
+            } else {
+                val rootInsets = findActivity(context)?.window?.decorView?.rootWindowInsets
+                if (rootInsets != null) {
+                    val cutoutTop = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        rootInsets.displayCutout?.safeInsetTop ?: 0
+                    } else {
+                        0
+                    }
+                    statusBarPx = maxOf(rootInsets.systemWindowInsetTop, cutoutTop)
+                    navBarBottomPx = rootInsets.systemWindowInsetBottom
+                }
+            }
+
+            if (statusBarPx <= 0) {
+                val statusBarResId = context.resources.getIdentifier("status_bar_height", "dimen", "android")
+                if (statusBarResId > 0) {
+                    statusBarPx = context.resources.getDimensionPixelSize(statusBarResId)
+                }
+            }
+            if (statusBarPx <= 0) {
+                statusBarPx = (24.0 * density).roundToInt()
+            }
+
+            val screenW = (rawWidthPx / density).roundToInt().toDouble()
+            val screenH = (rawHeightPx / density).roundToInt().toDouble()
+            val statusBarDp = (statusBarPx / density).roundToInt().toDouble().coerceAtLeast(24.0)
+            val safeAreaBottomDp = (navBarBottomPx / density).roundToInt().toDouble().coerceAtLeast(0.0)
             val nightMode = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
                 Configuration.UI_MODE_NIGHT_YES
             return HostSystemInfo(
@@ -142,8 +203,9 @@ data class HostSystemInfo(
                 windowWidth = screenW,
                 windowHeight = screenH,
                 statusBarHeight = statusBarDp,
+                statusBarHeightPx = statusBarPx,
                 safeAreaTop = statusBarDp,
-                safeAreaBottom = 0.0,
+                safeAreaBottom = safeAreaBottomDp,
                 theme = if (nightMode) "dark" else "light",
             )
         }

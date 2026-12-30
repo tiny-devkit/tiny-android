@@ -109,8 +109,7 @@ class TinyPageContainerView(
         addView(navBarView)
 
         ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets ->
-            val top = insets.getInsets(WindowInsetsCompat.Type.statusBars()).top
-            val resolved = if (top > 0) top else fallbackStatusBarPx
+            val resolved = resolveStatusBarTopPx(insets)
             if (resolved != statusBarTopPx) {
                 statusBarTopPx = resolved
                 applyLayoutBounds()
@@ -120,6 +119,14 @@ class TinyPageContainerView(
 
         applyNavAppearance()
         applyLayoutBounds()
+    }
+
+    private fun resolveStatusBarTopPx(insets: WindowInsetsCompat?): Int {
+        val top = insets
+            ?.getInsets(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout())
+            ?.top
+            ?: 0
+        return if (top > 0) top else fallbackStatusBarPx
     }
 
     fun updateNav(nav: NavState, title: String, canBack: Boolean) {
@@ -136,6 +143,11 @@ class TinyPageContainerView(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        val resolved = resolveStatusBarTopPx(ViewCompat.getRootWindowInsets(this))
+        if (resolved != statusBarTopPx) {
+            statusBarTopPx = resolved
+            applyLayoutBounds()
+        }
         ViewCompat.requestApplyInsets(this)
     }
 

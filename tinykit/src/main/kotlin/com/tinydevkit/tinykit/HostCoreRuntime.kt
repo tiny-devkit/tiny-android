@@ -409,7 +409,7 @@ class HostCoreRuntime(
 
         surfaces[pageId] = surface
         val stackCount = session?.pageStack()?.size ?: 0
-        val statusBarPx = (hostInfo.statusBarHeight * hostInfo.pixelRatio).toInt()
+        val statusBarPx = hostInfo.statusBarHeightPx
         val pageContainer = TinyPageContainerView(
             context = context,
             contentView = surface.view,
