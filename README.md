@@ -2,7 +2,7 @@
 
 一个可运行的 Android 小程序宿主与 **Tiny Explorer** 调试器：**Jetpack Compose 原生壳 + Android WebView / Flutter Skyline 渲染层 + Google V8 11.0 逻辑层 + Rust HostCore (UniFFI)**。
 
-> **本地开发**：`@tiny-devkit/*` 核心包暂未发布公网 npm，请通过 `tiny-devkit/workspace`（`pnpm bootstrap`）以 meta-workspace 方式拉取并链接 `tiny`、`tiny-web`、`tiny-android`、`tiny-tests` 后再执行构建命令。所有 Flutter / Gradle / Maven / npm 依赖默认优先使用国内镜像（`PUB_HOSTED_URL=https://pub.flutter-io.cn`、`FLUTTER_STORAGE_BASE_URL=https://storage.flutter-io.cn`、阿里云 Maven 镜像、`https://registry.npmmirror.com`），均可通过环境变量覆盖。
+> **本地开发**：`@tiny-devkit/*` 核心包暂未发布公网 npm，请通过 `tiny-devkit/workspace`（`pnpm bootstrap`）以 meta-workspace 方式拉取并链接 `tiny`、`tiny-host`、`tiny-android`、`tiny-tests` 后再执行构建命令。所有 Flutter / Gradle / Maven / npm 依赖默认优先使用国内镜像（`PUB_HOSTED_URL=https://pub.flutter-io.cn`、`FLUTTER_STORAGE_BASE_URL=https://storage.flutter-io.cn`、阿里云 Maven 镜像、`https://registry.npmmirror.com`），均可通过环境变量覆盖。
 
 ## 架构
 
@@ -46,7 +46,7 @@ tiny-android/
       ui/                          TinyProgramView (Compose 导航栏 / 胶囊 / tabBar)
     src/test/kotlin/               JVM 单元测试（HostCoreSession、Skyline、LRU 池、ExplorerTarget）
   app/                             TinyHost Jetpack Compose 示例 Launcher App
-  host/                            @tiny-devkit/host-android 前端运行时包（service + WebView render）
+  host/                            @tiny-devkit/host-android 极薄前端包（仅依赖 @tiny-devkit/host-native，含 API 27 WebView polyfills）
   docs/                            真机实测数据（benchmarks.md）
   scripts/
     build-host-core-ffi.mjs        交叉编译 Android .so 并生成 UniFFI Kotlin 绑定
