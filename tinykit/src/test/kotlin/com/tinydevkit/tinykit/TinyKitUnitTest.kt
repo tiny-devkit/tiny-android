@@ -336,4 +336,22 @@ class TinyKitUnitTest {
         controller.handleTouchEnded(10.0, 10.0, 2)
         assertEquals(listOf("touchstart", "touchend"), pointerEvents)
     }
+
+    @Test
+    fun defaultAuthorizeSettingContainsAllWeChatAuthorizeKeys() {
+        val payload = HostCoreRuntime.defaultAuthorizeSetting()
+        val expectedStrings = listOf(
+            "albumAuthorized",
+            "bluetoothAuthorized",
+            "cameraAuthorized",
+            "locationAuthorized",
+            "microphoneAuthorized",
+            "notificationAuthorized",
+            "phoneCalendarAuthorized",
+        )
+        for (key in expectedStrings) {
+            assertEquals("not determined", payload.optString(key))
+        }
+        assertFalse(payload.getBoolean("locationReducedAccuracy"))
+    }
 }
