@@ -151,15 +151,16 @@ jobs:
           channel: stable
           cache: true
       - name: Generate UniFFI Kotlin bindings
+        working-directory: tiny/native
         run: |
           set -euo pipefail
-          cargo build -p tiny-host-core-ffi --manifest-path tiny/native/Cargo.toml
-          mkdir -p tiny-android/tinykit/src/main/java
-          cargo run -p tiny-host-core-ffi --features cli --bin uniffi-bindgen --manifest-path tiny/native/Cargo.toml -- \
+          cargo build -p tiny-host-core-ffi
+          mkdir -p ../../tiny-android/tinykit/src/main/java
+          cargo run -p tiny-host-core-ffi --features cli --bin uniffi-bindgen -- \
             generate \
-            --library tiny/native/target/debug/libtiny_host_core_ffi.so \
+            --library target/debug/libtiny_host_core_ffi.so \
             --language kotlin \
-            --out-dir tiny-android/tinykit/src/main/java
+            --out-dir ../../tiny-android/tinykit/src/main/java
       - name: Build Flutter Skyline Android AAR
         working-directory: tiny-android
         env:
