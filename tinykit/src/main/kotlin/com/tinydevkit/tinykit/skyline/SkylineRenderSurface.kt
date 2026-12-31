@@ -57,6 +57,7 @@ class SkylineRenderSurface(
     private val commandHandler: SkylineTreeCommandHandler
     private val touchController: SkylineTouchGestureController
     private val eventTranslator: SkylineNativeEventTranslator
+    private val canvasRenderer: SkylineCanvasRenderer
 
     init {
         val metrics = context.resources.displayMetrics
@@ -117,6 +118,10 @@ class SkylineRenderSurface(
             codec = codec,
             touchController = touchController,
         )
+        canvasRenderer = SkylineCanvasRenderer(
+            textureHost = session.textureHost,
+            gateway = gateway,
+        )
 
         SkylineEnginePool.registerPageRoute(pageId, windowId, numericPageId)
         Log.d(TAG, "attached page=$pageId window=$windowId pageNum=$numericPageId shared=${!ownsSessionView}")
@@ -138,7 +143,12 @@ class SkylineRenderSurface(
     }
 
     override fun receiveCanvas(payload: String) {
-        // Skyline canvas textures are handled via external texture registry when enabled.
+        if (destroyed) return
+        mainHandler.post {
+            if (!destroyed) {
+                canvasRenderer.receiveCanvas(payload)
+            }
+        }
     }
 
     override fun sendHostEvent(name: String, payload: JSONObject) {
@@ -172,6 +182,7 @@ class SkylineRenderSurface(
         if (destroyed) return
         destroyed = true
         touchController.dispose()
+        canvasRenderer.dispose()
         session.detachPage(numericPageId = numericPageId, animated = true)
         SkylineEnginePool.unregisterPageRoute(pageId)
         onReady = null

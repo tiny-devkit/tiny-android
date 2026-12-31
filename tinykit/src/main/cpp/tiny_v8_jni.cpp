@@ -11,16 +11,19 @@
 #include <string>
 #include <vector>
 
+#include "tiny_v8_common.h"
 #include "v8_snapshot_blob.h"
 
 #define TINY_V8_LOG_TAG "TinyV8"
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TINY_V8_LOG_TAG, __VA_ARGS__)
 
-namespace {
+namespace tiny_v8 {
 
+namespace {
 std::once_flag g_v8InitOnce;
 std::unique_ptr<v8::Platform> g_v8Platform;
 v8::StartupData g_v8SnapshotBlob{nullptr, 0};
+} // namespace
 
 void ensureV8Initialized() {
   std::call_once(g_v8InitOnce, []() {
@@ -62,35 +65,6 @@ jstring v8StringToJstring(JNIEnv *env, v8::Isolate *isolate, v8::Local<v8::Strin
   return env->NewString(reinterpret_cast<const jchar *>(buf.data()), static_cast<jsize>(len));
 }
 
-jstring v8ValueToJstring(
-    JNIEnv *env,
-    v8::Isolate *isolate,
-    v8::Local<v8::Context> context,
-    v8::Local<v8::Value> val) {
-  if (val.IsEmpty() || val->IsUndefined() || val->IsNull()) {
-    return env->NewString(nullptr, 0);
-  }
-  if (val->IsString()) {
-    return v8StringToJstring(env, isolate, val.As<v8::String>());
-  }
-  if (val->IsBoolean()) {
-    const char *s = val->BooleanValue(isolate) ? "true" : "false";
-    return env->NewStringUTF(s);
-  }
-  if (val->IsNumber()) {
-    double d = val->NumberValue(context).FromMaybe(0.0);
-    if (static_cast<double>(static_cast<int64_t>(d)) == d) {
-      std::string s = std::to_string(static_cast<int64_t>(d));
-      return env->NewStringUTF(s.c_str());
-    }
-  }
-  v8::Local<v8::String> str;
-  if (val->ToString(context).ToLocal(&str)) {
-    return v8StringToJstring(env, isolate, str);
-  }
-  return env->NewString(nullptr, 0);
-}
-
 std::string formatV8Exception(
     v8::Isolate *isolate,
     v8::Local<v8::Context> context,
@@ -118,6 +92,44 @@ std::string formatV8Exception(
     }
   }
   return out;
+}
+
+} // namespace tiny_v8
+
+namespace {
+
+using tiny_v8::ensureV8Initialized;
+using tiny_v8::formatV8Exception;
+using tiny_v8::jstringToV8String;
+using tiny_v8::v8StringToJstring;
+
+jstring v8ValueToJstring(
+    JNIEnv *env,
+    v8::Isolate *isolate,
+    v8::Local<v8::Context> context,
+    v8::Local<v8::Value> val) {
+  if (val.IsEmpty() || val->IsUndefined() || val->IsNull()) {
+    return env->NewString(nullptr, 0);
+  }
+  if (val->IsString()) {
+    return v8StringToJstring(env, isolate, val.As<v8::String>());
+  }
+  if (val->IsBoolean()) {
+    const char *s = val->BooleanValue(isolate) ? "true" : "false";
+    return env->NewStringUTF(s);
+  }
+  if (val->IsNumber()) {
+    double d = val->NumberValue(context).FromMaybe(0.0);
+    if (static_cast<double>(static_cast<int64_t>(d)) == d) {
+      std::string s = std::to_string(static_cast<int64_t>(d));
+      return env->NewStringUTF(s.c_str());
+    }
+  }
+  v8::Local<v8::String> str;
+  if (val->ToString(context).ToLocal(&str)) {
+    return v8StringToJstring(env, isolate, str);
+  }
+  return env->NewString(nullptr, 0);
 }
 
 void throwRuntimeException(JNIEnv *env, const std::string &msg) {

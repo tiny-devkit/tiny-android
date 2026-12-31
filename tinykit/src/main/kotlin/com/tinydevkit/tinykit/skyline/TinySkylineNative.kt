@@ -3,6 +3,7 @@ package com.tinydevkit.tinykit.skyline
 import com.sun.jna.Callback
 import com.sun.jna.Library
 import com.sun.jna.Native
+import com.sun.jna.NativeLibrary
 import com.sun.jna.Pointer
 import com.sun.jna.ptr.LongByReference
 import com.sun.jna.ptr.PointerByReference
@@ -182,8 +183,26 @@ interface TinySkylineNativeLib : Library {
     ): Int
 
     fun tiny_skyline_free_buffer(ptr: Pointer?, len: Long)
+    fun tiny_skyline_alloc_zeroed(len: Long): Pointer?
+
+    fun tiny_skyline_begin_frame(windowId: Int, timestampUs: Long): Int
+
+    fun tiny_skyline_dispatch_event(
+        windowId: Int,
+        pageId: Int,
+        nodeId: Int,
+        eventKind: Int,
+        payloadPtr: ByteArray,
+        payloadLen: Long,
+    ): Int
 
     // Worklet reactive & animation C ABI
+    fun tiny_skyline_worklet_register_eval_callback(
+        windowId: Int,
+        callback: Pointer?,
+        userData: Pointer?,
+    ): Int
+
     fun tiny_skyline_worklet_create_shared(
         windowId: Int,
         initialJsonPtr: ByteArray,
@@ -298,6 +317,18 @@ object TinySkylineNative {
         Native.load("tiny_host_core_ffi", TinySkylineNativeLib::class.java).also {
             it.tiny_skyline_ffi_ensure_linked()
         }
+    }
+
+    private val nativeLibrary: NativeLibrary by lazy {
+        // Ensure `tiny_skyline_ffi_ensure_linked()` ran so every `tiny_skyline_*` symbol is retained.
+        lib
+        NativeLibrary.getInstance("tiny_host_core_ffi")
+    }
+
+    /** Raw C function address of `tiny_skyline_alloc_zeroed` for zero-JNI Worklet output allocation. */
+    fun allocZeroedAddress(): Long {
+        val fn = nativeLibrary.getFunction("tiny_skyline_alloc_zeroed")
+        return Pointer.nativeValue(fn)
     }
 
     fun readOwnedRustString(

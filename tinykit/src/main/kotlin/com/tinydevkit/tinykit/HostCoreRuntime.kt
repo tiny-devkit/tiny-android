@@ -27,6 +27,7 @@ import com.tinydevkit.tinykit.service.V8ServiceEngine
 import com.tinydevkit.tinykit.skyline.SkylineEnginePool
 import com.tinydevkit.tinykit.skyline.SkylineRenderSurface
 import com.tinydevkit.tinykit.skyline.SkylineWindowSession
+import com.tinydevkit.tinykit.ui.NativePickerDialog
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -70,6 +71,17 @@ class HostCoreRuntime(
         }
         @Volatile
         private var cachedServiceEngineSource: String? = null
+
+        internal fun defaultAuthorizeSetting(): JSONObject = JSONObject().apply {
+            put("albumAuthorized", "not determined")
+            put("bluetoothAuthorized", "not determined")
+            put("cameraAuthorized", "not determined")
+            put("locationAuthorized", "not determined")
+            put("locationReducedAccuracy", false)
+            put("microphoneAuthorized", "not determined")
+            put("notificationAuthorized", "not determined")
+            put("phoneCalendarAuthorized", "not determined")
+        }
     }
 
     var onUIState: ((HostUIState) -> Unit)? = null
@@ -118,6 +130,9 @@ class HostCoreRuntime(
     private var readyReported = false
     private var currentUIState: HostUIState? = null
     private var activeToast: Toast? = null
+    private var nativePicker: NativePickerDialog? = null
+    private var pickerSessionId: String? = null
+    private val pickerColumns = mutableListOf<JSONObject>()
     private var smokeDone = false
 
     val systemSnapshot: JSONObject
@@ -315,6 +330,10 @@ class HostCoreRuntime(
         closed = true
         activeToast?.cancel()
         activeToast = null
+        nativePicker?.dismiss()
+        nativePicker = null
+        pickerSessionId = null
+        pickerColumns.clear()
         for (call in activeHttpCalls.values) call.cancel()
         activeHttpCalls.clear()
         for (surface in surfaces.values) {
@@ -540,7 +559,169 @@ class HostCoreRuntime(
 
     override fun renderHostRequest(requestId: String, pageId: String, method: String, payload: JSONObject) {
         if (closed) return
-        session?.renderHostResult(requestId, result = JSONObject().put("ok", true))
+        when (method) {
+            "navigation.title" -> {
+                val targetId = pageId.ifEmpty { activePageId }
+                val newTitle = payload.optString("title", "")
+                mainHandler.post {
+                    if (closed) return@post
+                    if (targetId != null && newTitle.isNotEmpty()) {
+                        val ov = pageNavOverrides.getOrPut(targetId) { NavOverride() }
+                        ov.title = newTitle
+                        applyDynamicNavUpdate(targetId)
+                    }
+                    session?.renderHostResult(requestId, result = JSONObject().put("status", "ok"))
+                }
+            }
+
+            "navigation.loading" -> {
+                val targetId = pageId.ifEmpty { activePageId }
+                val loading = if (payload.has("loading")) {
+                    payload.optBoolean("loading", false)
+                } else {
+                    payload.optBoolean("visible", false)
+                }
+                mainHandler.post {
+                    if (closed) return@post
+                    if (targetId != null) {
+                        val ov = pageNavOverrides.getOrPut(targetId) { NavOverride() }
+                        ov.loading = loading
+                        applyDynamicNavUpdate(targetId)
+                    }
+                    session?.renderHostResult(requestId, result = JSONObject().put("status", "ok"))
+                }
+            }
+
+            "navigation.color" -> {
+                val targetId = pageId.ifEmpty { activePageId }
+                mainHandler.post {
+                    if (closed) return@post
+                    if (targetId != null) {
+                        val ov = pageNavOverrides.getOrPut(targetId) { NavOverride() }
+                        val bg = payload.optString("backgroundColor", "")
+                        if (bg.isNotEmpty()) ov.backgroundColor = bg
+                        val front = payload.optString("frontColor", "")
+                        if (front.isNotEmpty()) {
+                            ov.textStyle = if (
+                                front.equals("#ffffff", ignoreCase = true) ||
+                                front.equals("#fff", ignoreCase = true) ||
+                                front.equals("white", ignoreCase = true)
+                            ) "white" else "black"
+                        }
+                        applyDynamicNavUpdate(targetId)
+                    }
+                    session?.renderHostResult(requestId, result = JSONObject().put("status", "ok"))
+                }
+            }
+
+            "hideKeyboard" -> {
+                val targetPageId = pageId.ifEmpty { activePageId }
+                mainHandler.post {
+                    if (closed) return@post
+                    targetPageId?.let { surfaces[it]?.dismissKeyboard() }
+                    session?.renderHostResult(
+                        requestId,
+                        result = JSONObject()
+                            .put("status", "ok")
+                            .put("height", 0)
+                            .put("duration", 0),
+                    )
+                }
+            }
+
+            "pollPicker" -> {
+                mainHandler.post {
+                    if (closed) return@post
+                    val sid = payload.optString("sessionId", "")
+                    val events = JSONArray()
+                    if (sid == pickerSessionId) {
+                        for (ev in pickerColumns) events.put(ev)
+                        pickerColumns.clear()
+                    }
+                    session?.renderHostResult(
+                        requestId,
+                        result = JSONObject().put("events", events),
+                    )
+                }
+            }
+
+            "updatePicker" -> {
+                mainHandler.post {
+                    if (closed) return@post
+                    nativePicker?.applyUpdate(payload)
+                    session?.renderHostResult(
+                        requestId,
+                        result = JSONObject().put("status", "ok"),
+                    )
+                }
+            }
+
+            "showPicker" -> {
+                mainHandler.post {
+                    if (closed) return@post
+                    if (nativePicker != null) {
+                        session?.renderHostResult(
+                            requestId,
+                            result = JSONObject()
+                                .put("status", "error")
+                                .put("errMsg", "showPickerView:fail another picker is open"),
+                        )
+                        return@post
+                    }
+                    val mode = payload.optString("mode", "selector").ifEmpty { "selector" }
+                    val range = payload.optJSONArray("range")
+                    if ((mode == "selector" || mode == "multiSelector") && (range == null || range.length() == 0)) {
+                        session?.renderHostResult(
+                            requestId,
+                            result = JSONObject()
+                                .put("status", "error")
+                                .put("errMsg", "showPickerView:fail range is empty"),
+                        )
+                        return@post
+                    }
+                    pickerSessionId = payload.optString("sessionId", "")
+                    pickerColumns.clear()
+                    val dialog = NativePickerDialog(
+                        context = context,
+                        payload = payload,
+                        onColumnChange = { col, value ->
+                            pickerColumns.add(
+                                JSONObject().put("column", col).put("value", value),
+                            )
+                        },
+                        onFinish = { result ->
+                            nativePicker = null
+                            pickerSessionId = null
+                            pickerColumns.clear()
+                            if (!closed) {
+                                runCatching { session?.renderHostResult(requestId, result = result) }
+                            }
+                        },
+                    )
+                    nativePicker = dialog
+                    runCatching { dialog.show() }.onFailure { err ->
+                        nativePicker = null
+                        pickerSessionId = null
+                        pickerColumns.clear()
+                        session?.renderHostResult(
+                            requestId,
+                            result = JSONObject()
+                                .put("status", "error")
+                                .put("errMsg", err.message ?: "showPickerView:fail unable to present picker"),
+                        )
+                    }
+                }
+            }
+
+            else -> {
+                session?.renderHostResult(
+                    requestId,
+                    result = JSONObject()
+                        .put("status", "error")
+                        .put("errMsg", "unsupported host request: $method"),
+                )
+            }
+        }
     }
 
     override fun commandResult(command: String, result: Any?) {
@@ -792,6 +973,10 @@ class HostCoreRuntime(
                     "miniProgram",
                     JSONObject().put("appId", app.id).put("envVersion", "develop").put("version", "0.1.0"),
                 )
+                "permissions.setting" -> authorizeSettingPayload()
+                "network.type" -> JSONObject()
+                    .put("networkType", readNetworkType())
+                    .put("errMsg", "getNetworkType:ok")
                 "battery.infoSync" -> readBatteryInfo()
                 "storage.get" -> storageGet(params.optString("key"))
                 "storage.set" -> storageSet(params.optString("key"), params.opt("data"))
@@ -985,7 +1170,8 @@ class HostCoreRuntime(
                     replyOk()
                     mainHandler.post { onRestartRequest?.invoke() }
                 }
-                "settings.get", "permissions.setting" -> replyOk(JSONObject().put("authSetting", JSONObject()))
+                "settings.get" -> replyOk(JSONObject().put("authSetting", JSONObject()))
+                "permissions.setting" -> replyOk(authorizeSettingPayload())
                 "login" -> replyOk(JSONObject().put("code", "tiny-android-dev-code"))
                 "identity.checkSession" -> replyOk(JSONObject().put("ok", true))
                 "update.check" -> replyOk(JSONObject().put("hasUpdate", false))
@@ -1077,51 +1263,60 @@ class HostCoreRuntime(
         return resolved
     }
 
+    private fun authorizeSettingPayload(): JSONObject = defaultAuthorizeSetting()
+
     private fun fsAccess(params: JSONObject): JSONObject {
-        val file = resolveFsFile(params.optString("path"))
-        check(file.exists()) { "no such file or directory: ${params.optString("path")}" }
+        val raw = params.optString("path").ifEmpty { params.optString("filePath") }
+        val file = resolveFsFile(raw)
+        check(file.exists()) { "no such file or directory: $raw" }
         return JSONObject()
     }
 
     private fun fsReadFile(params: JSONObject): JSONObject {
-        val file = resolveFsFile(params.optString("filePath"))
-        check(file.isFile) { "file not found: ${params.optString("filePath")}" }
+        val raw = params.optString("filePath").ifEmpty { params.optString("path") }
+        val file = resolveFsFile(raw)
+        check(file.isFile) { "file not found: $raw" }
         val encoding = params.optString("encoding", "utf8").lowercase()
         val data = if (encoding == "base64") TinyBase64.encode(file.readBytes()) else file.readText(Charsets.UTF_8)
         return JSONObject().put("data", data)
     }
 
     private fun fsWriteFile(params: JSONObject): JSONObject {
-        val file = resolveFsFile(params.optString("filePath"))
+        val raw = params.optString("filePath").ifEmpty { params.optString("path") }
+        val file = resolveFsFile(raw)
         file.parentFile?.mkdirs()
         val encoding = params.optString("encoding", "utf8").lowercase()
-        val raw = params.optString("data", "")
-        if (encoding == "base64") file.writeBytes(TinyBase64.decode(raw)) else file.writeText(raw, Charsets.UTF_8)
+        val rawData = params.optString("data", "")
+        if (encoding == "base64") file.writeBytes(TinyBase64.decode(rawData)) else file.writeText(rawData, Charsets.UTF_8)
         return JSONObject()
     }
 
     private fun fsAppendFile(params: JSONObject): JSONObject {
-        val file = resolveFsFile(params.optString("filePath"))
+        val raw = params.optString("filePath").ifEmpty { params.optString("path") }
+        val file = resolveFsFile(raw)
         file.parentFile?.mkdirs()
         file.appendText(params.optString("data", ""), Charsets.UTF_8)
         return JSONObject()
     }
 
     private fun fsMkdir(params: JSONObject): JSONObject {
-        val dir = resolveFsFile(params.optString("dirPath"))
+        val raw = params.optString("dirPath").ifEmpty { params.optString("path") }
+        val dir = resolveFsFile(raw)
         if (params.optBoolean("recursive", false)) dir.mkdirs() else dir.mkdir()
         return JSONObject()
     }
 
     private fun fsReaddir(params: JSONObject): JSONObject {
-        val dir = resolveFsFile(params.optString("dirPath"))
-        check(dir.isDirectory) { "not a directory: ${params.optString("dirPath")}" }
+        val raw = params.optString("dirPath").ifEmpty { params.optString("path") }
+        val dir = resolveFsFile(raw)
+        check(dir.isDirectory) { "not a directory: $raw" }
         return JSONObject().put("files", JSONArray(dir.list()?.toList().orEmpty()))
     }
 
     private fun fsStat(params: JSONObject): JSONObject {
-        val file = resolveFsFile(params.optString("path"))
-        check(file.exists()) { "no such file: ${params.optString("path")}" }
+        val raw = params.optString("path").ifEmpty { params.optString("filePath") }
+        val file = resolveFsFile(raw)
+        check(file.exists()) { "no such file: $raw" }
         return JSONObject().put(
             "stats",
             JSONObject().apply {
@@ -1135,15 +1330,17 @@ class HostCoreRuntime(
     }
 
     private fun fsUnlink(params: JSONObject): JSONObject {
-        val file = resolveFsFile(params.optString("filePath"))
-        check(file.delete()) { "failed to unlink: ${params.optString("filePath")}" }
+        val raw = params.optString("filePath").ifEmpty { params.optString("path") }
+        val file = resolveFsFile(raw)
+        check(file.delete()) { "failed to unlink: $raw" }
         return JSONObject()
     }
 
     private fun fsRmdir(params: JSONObject): JSONObject {
-        val dir = resolveFsFile(params.optString("dirPath"))
+        val raw = params.optString("dirPath").ifEmpty { params.optString("path") }
+        val dir = resolveFsFile(raw)
         val ok = if (params.optBoolean("recursive", false)) dir.deleteRecursively() else dir.delete()
-        check(ok) { "failed to rmdir: ${params.optString("dirPath")}" }
+        check(ok) { "failed to rmdir: $raw" }
         return JSONObject()
     }
 

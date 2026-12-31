@@ -132,8 +132,16 @@ class SkylineNativeEventTranslator(
                 "confirm",
                 JSONObject().put("value", jsonObj.optString("value", "")),
             )
-            TinySkylineNative.EVT_INPUT_FOCUS -> emitSimple(numericNodeId, "focus", JSONObject().put("value", ""))
-            TinySkylineNative.EVT_INPUT_BLUR -> emitSimple(numericNodeId, "blur", JSONObject().put("value", ""))
+            TinySkylineNative.EVT_INPUT_FOCUS -> emitSimple(
+                numericNodeId,
+                "focus",
+                JSONObject().put("value", jsonObj.optString("value", "")),
+            )
+            TinySkylineNative.EVT_INPUT_BLUR -> emitSimple(
+                numericNodeId,
+                "blur",
+                JSONObject().put("value", jsonObj.optString("value", "")),
+            )
             TinySkylineNative.EVT_IMAGE_LOAD -> emitSimple(
                 numericNodeId,
                 "load",

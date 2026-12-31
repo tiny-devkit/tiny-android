@@ -42,6 +42,8 @@ class SkylineWindowSession(
 
     val isDisposed: Boolean get() = disposed
     val pageCount: Int get() = pageStackOrder.size
+    val textureHost: SkylineTextureHost = SkylineTextureHost(engine?.renderer)
+    val workletEngine: SkylineWorkletV8Engine = SkylineWorkletV8Engine()
 
     private val flutterView: FlutterView = FlutterView(context, FlutterTextureView(context))
 
@@ -109,6 +111,7 @@ class SkylineWindowSession(
             eng.lifecycleChannel.appIsResumed()
         }
         TinySkylineNative.lib.tiny_skyline_register_host_event_callback(windowId, hostEventCallback, null)
+        workletEngine.attachToWindow(windowId)
     }
 
     fun viewportDp(): Triple<Float, Float, Float> {
@@ -206,7 +209,10 @@ class SkylineWindowSession(
         pageStackOrder.clear()
         visiblePageIds.clear()
         TinySkylineNative.lib.tiny_skyline_register_host_event_callback(windowId, null, null)
+        workletEngine.detachFromWindow(windowId)
         TinySkylineNative.lib.tiny_skyline_window_destroy(windowId)
+        workletEngine.dispose()
+        textureHost.dispose()
         val eng = engine
         engine = null
         mainHandler.post {

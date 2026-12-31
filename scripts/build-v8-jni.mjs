@@ -165,7 +165,10 @@ async function generateSnapshotHeader(abi, headerOutPath) {
   return bytes.length
 }
 
-const cppSource = path.join(androidDir, 'tinykit/src/main/cpp/tiny_v8_jni.cpp')
+const cppSources = [
+  path.join(androidDir, 'tinykit/src/main/cpp/tiny_v8_jni.cpp'),
+  path.join(androidDir, 'tinykit/src/main/cpp/tiny_v8_worklet.cpp'),
+]
 const jniLibsDir = path.join(androidDir, 'tinykit/src/main/jniLibs')
 const stripBin = path.join(toolchainBin, 'llvm-strip')
 const homeDir = os.homedir()
@@ -224,7 +227,7 @@ for (const abi of requestedAbis) {
     `-ffile-prefix-map=${homeDir}=/build`,
     `-I${v8IncludeDir}`,
     `-I${genIncludeDir}`,
-    cppSource,
+    ...cppSources,
     `-L${abiOutDir}`,
     '-lv8android',
     '-lc++_shared',

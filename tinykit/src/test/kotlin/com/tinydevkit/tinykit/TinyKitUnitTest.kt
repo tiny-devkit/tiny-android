@@ -4,7 +4,10 @@ import com.tinydevkit.tinykit.explorer.ExplorerTarget
 import com.tinydevkit.tinykit.service.AndroidCanvasTextMetrics
 import com.tinydevkit.tinykit.service.TinyBase64
 import com.tinydevkit.tinykit.skyline.SkylineBridgeCodec
+import com.tinydevkit.tinykit.skyline.SkylineHoverController
 import com.tinydevkit.tinykit.skyline.SkylinePageCommandGateway
+import com.tinydevkit.tinykit.skyline.SkylineTimerScheduler
+import com.tinydevkit.tinykit.skyline.SkylineTouchGestureController
 import com.tinydevkit.tinykit.skyline.SkylineTreeCommandHandler
 import org.json.JSONArray
 import org.json.JSONObject
@@ -244,5 +247,111 @@ class TinyKitUnitTest {
         assertNotNull(plainHttp)
         assertEquals("http://192.168.1.5:5189/runtime/apps/local/generated/manifest.json", plainHttp!!.manifestUrl)
         assertEquals("ws://192.168.1.5:5189/__tiny_dev/ws", plainHttp.webSocketUrl)
+    }
+
+    @Test
+    fun skylineHoverAndTouchRespectPathStopPropagationAndDisabled() {
+        val hoverEvents = mutableListOf<Pair<String, Boolean>>()
+        val pointerEvents = mutableListOf<String>()
+        val scheduled = mutableListOf<Pair<Long, Runnable>>()
+        val manualScheduler = object : SkylineTimerScheduler {
+            override fun schedule(delayMs: Long, task: Runnable): () -> Unit {
+                val entry = delayMs to task
+                scheduled.add(entry)
+                return { scheduled.remove(entry) }
+            }
+        }
+
+        val configs = mapOf(
+            "child-btn" to JSONObject()
+                .put("classes", JSONArray().put("tap-target--hover"))
+                .put("startTime", 50)
+                .put("stayTime", 120)
+                .put("stopPropagation", true),
+            "parent-box" to JSONObject()
+                .put("classes", JSONArray().put("hover-parent--active"))
+                .put("startTime", 50)
+                .put("stayTime", 400)
+                .put("stopPropagation", false),
+        )
+        var currentHit = JSONObject()
+            .put("targetId", "child-text")
+            .put("path", JSONArray().put("child-text").put("child-btn").put("parent-box"))
+            .put("disabled", false)
+
+        val gateway = object : SkylinePageCommandGateway {
+            override val windowId: Int = 1
+            override val numericPageId: Int = 1
+            override fun setFeatureFlags(json: String) {}
+            override fun clearStyleSheets() {}
+            override fun appendBincodeStylesheet(path: String, data: ByteArray, scopeId: Int) {}
+            override fun appendSourceStylesheet(path: String, content: String, scopeId: Int) {}
+            override fun setViewport(width: Float, height: Float, scale: Float) {}
+            override fun applyOpsBinary(data: ByteArray) {}
+            override fun playAnimation(json: String) {}
+            override fun clearAnimation(json: String) {}
+            override fun setTextureId(nodeId: String, textureId: Long) {}
+            override fun setInputFocused(numericNodeId: Int) {}
+            override fun setHoverActive(nodeId: String, active: Boolean) {
+                hoverEvents.add(nodeId to active)
+            }
+            override fun hoverConfig(nodeId: String): JSONObject? = configs[nodeId]
+            override fun hitTest(x: Double, y: Double): JSONObject = currentHit
+            override fun measure(ids: List<String>): JSONObject = JSONObject()
+            override fun inspectTree(): Any? = null
+            override fun nodeStringId(numericNodeId: Int): String? = null
+        }
+
+        val controller = SkylineTouchGestureController(
+            gateway = gateway,
+            emitPointer = { name, _, _, _, _ -> pointerEvents.add(name) },
+            emitGesture = { _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
+            scheduler = manualScheduler,
+        )
+
+        // 1. Touch child text: walks path -> finds child-btn hover, stops before parent-box
+        controller.handleTouchBegan(100.0, 200.0, 1)
+        assertEquals(listOf("touchstart"), pointerEvents)
+        // Fire the 50ms hover start timer (skip 350ms longpress)
+        val hoverStart = scheduled.first { it.first == 50L }
+        scheduled.remove(hoverStart)
+        hoverStart.second.run()
+        assertEquals(listOf("child-btn" to true), hoverEvents)
+
+        // Release: emits touchend + tap, schedules 120ms stayTime
+        controller.handleTouchEnded(100.0, 200.0, 1)
+        assertEquals(listOf("touchstart", "touchend", "tap"), pointerEvents)
+        val hoverStay = scheduled.first { it.first == 120L }
+        scheduled.remove(hoverStay)
+        hoverStay.second.run()
+        assertEquals(listOf("child-btn" to true, "child-btn" to false), hoverEvents)
+
+        // 2. Disabled node must not emit tap
+        pointerEvents.clear()
+        currentHit = JSONObject()
+            .put("targetId", "disabled-btn")
+            .put("path", JSONArray().put("disabled-btn"))
+            .put("disabled", true)
+        controller.handleTouchBegan(10.0, 10.0, 2)
+        controller.handleTouchEnded(10.0, 10.0, 2)
+        assertEquals(listOf("touchstart", "touchend"), pointerEvents)
+    }
+
+    @Test
+    fun defaultAuthorizeSettingContainsAllWeChatAuthorizeKeys() {
+        val payload = HostCoreRuntime.defaultAuthorizeSetting()
+        val expectedStrings = listOf(
+            "albumAuthorized",
+            "bluetoothAuthorized",
+            "cameraAuthorized",
+            "locationAuthorized",
+            "microphoneAuthorized",
+            "notificationAuthorized",
+            "phoneCalendarAuthorized",
+        )
+        for (key in expectedStrings) {
+            assertEquals("not determined", payload.optString(key))
+        }
+        assertFalse(payload.getBoolean("locationReducedAccuracy"))
     }
 }
