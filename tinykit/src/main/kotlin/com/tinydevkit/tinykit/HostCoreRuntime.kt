@@ -27,6 +27,7 @@ import com.tinydevkit.tinykit.service.V8ServiceEngine
 import com.tinydevkit.tinykit.skyline.SkylineEnginePool
 import com.tinydevkit.tinykit.skyline.SkylineRenderSurface
 import com.tinydevkit.tinykit.skyline.SkylineWindowSession
+import com.tinydevkit.tinykit.ui.NativePickerDialog
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -118,6 +119,9 @@ class HostCoreRuntime(
     private var readyReported = false
     private var currentUIState: HostUIState? = null
     private var activeToast: Toast? = null
+    private var nativePicker: NativePickerDialog? = null
+    private var pickerSessionId: String? = null
+    private val pickerColumns = mutableListOf<JSONObject>()
     private var smokeDone = false
 
     val systemSnapshot: JSONObject
@@ -315,6 +319,10 @@ class HostCoreRuntime(
         closed = true
         activeToast?.cancel()
         activeToast = null
+        nativePicker?.dismiss()
+        nativePicker = null
+        pickerSessionId = null
+        pickerColumns.clear()
         for (call in activeHttpCalls.values) call.cancel()
         activeHttpCalls.clear()
         for (surface in surfaces.values) {
@@ -540,7 +548,169 @@ class HostCoreRuntime(
 
     override fun renderHostRequest(requestId: String, pageId: String, method: String, payload: JSONObject) {
         if (closed) return
-        session?.renderHostResult(requestId, result = JSONObject().put("ok", true))
+        when (method) {
+            "navigation.title" -> {
+                val targetId = pageId.ifEmpty { activePageId }
+                val newTitle = payload.optString("title", "")
+                mainHandler.post {
+                    if (closed) return@post
+                    if (targetId != null && newTitle.isNotEmpty()) {
+                        val ov = pageNavOverrides.getOrPut(targetId) { NavOverride() }
+                        ov.title = newTitle
+                        applyDynamicNavUpdate(targetId)
+                    }
+                    session?.renderHostResult(requestId, result = JSONObject().put("status", "ok"))
+                }
+            }
+
+            "navigation.loading" -> {
+                val targetId = pageId.ifEmpty { activePageId }
+                val loading = if (payload.has("loading")) {
+                    payload.optBoolean("loading", false)
+                } else {
+                    payload.optBoolean("visible", false)
+                }
+                mainHandler.post {
+                    if (closed) return@post
+                    if (targetId != null) {
+                        val ov = pageNavOverrides.getOrPut(targetId) { NavOverride() }
+                        ov.loading = loading
+                        applyDynamicNavUpdate(targetId)
+                    }
+                    session?.renderHostResult(requestId, result = JSONObject().put("status", "ok"))
+                }
+            }
+
+            "navigation.color" -> {
+                val targetId = pageId.ifEmpty { activePageId }
+                mainHandler.post {
+                    if (closed) return@post
+                    if (targetId != null) {
+                        val ov = pageNavOverrides.getOrPut(targetId) { NavOverride() }
+                        val bg = payload.optString("backgroundColor", "")
+                        if (bg.isNotEmpty()) ov.backgroundColor = bg
+                        val front = payload.optString("frontColor", "")
+                        if (front.isNotEmpty()) {
+                            ov.textStyle = if (
+                                front.equals("#ffffff", ignoreCase = true) ||
+                                front.equals("#fff", ignoreCase = true) ||
+                                front.equals("white", ignoreCase = true)
+                            ) "white" else "black"
+                        }
+                        applyDynamicNavUpdate(targetId)
+                    }
+                    session?.renderHostResult(requestId, result = JSONObject().put("status", "ok"))
+                }
+            }
+
+            "hideKeyboard" -> {
+                val targetPageId = pageId.ifEmpty { activePageId }
+                mainHandler.post {
+                    if (closed) return@post
+                    targetPageId?.let { surfaces[it]?.dismissKeyboard() }
+                    session?.renderHostResult(
+                        requestId,
+                        result = JSONObject()
+                            .put("status", "ok")
+                            .put("height", 0)
+                            .put("duration", 0),
+                    )
+                }
+            }
+
+            "pollPicker" -> {
+                mainHandler.post {
+                    if (closed) return@post
+                    val sid = payload.optString("sessionId", "")
+                    val events = JSONArray()
+                    if (sid == pickerSessionId) {
+                        for (ev in pickerColumns) events.put(ev)
+                        pickerColumns.clear()
+                    }
+                    session?.renderHostResult(
+                        requestId,
+                        result = JSONObject().put("events", events),
+                    )
+                }
+            }
+
+            "updatePicker" -> {
+                mainHandler.post {
+                    if (closed) return@post
+                    nativePicker?.applyUpdate(payload)
+                    session?.renderHostResult(
+                        requestId,
+                        result = JSONObject().put("status", "ok"),
+                    )
+                }
+            }
+
+            "showPicker" -> {
+                mainHandler.post {
+                    if (closed) return@post
+                    if (nativePicker != null) {
+                        session?.renderHostResult(
+                            requestId,
+                            result = JSONObject()
+                                .put("status", "error")
+                                .put("errMsg", "showPickerView:fail another picker is open"),
+                        )
+                        return@post
+                    }
+                    val mode = payload.optString("mode", "selector").ifEmpty { "selector" }
+                    val range = payload.optJSONArray("range")
+                    if ((mode == "selector" || mode == "multiSelector") && (range == null || range.length() == 0)) {
+                        session?.renderHostResult(
+                            requestId,
+                            result = JSONObject()
+                                .put("status", "error")
+                                .put("errMsg", "showPickerView:fail range is empty"),
+                        )
+                        return@post
+                    }
+                    pickerSessionId = payload.optString("sessionId", "")
+                    pickerColumns.clear()
+                    val dialog = NativePickerDialog(
+                        context = context,
+                        payload = payload,
+                        onColumnChange = { col, value ->
+                            pickerColumns.add(
+                                JSONObject().put("column", col).put("value", value),
+                            )
+                        },
+                        onFinish = { result ->
+                            nativePicker = null
+                            pickerSessionId = null
+                            pickerColumns.clear()
+                            if (!closed) {
+                                runCatching { session?.renderHostResult(requestId, result = result) }
+                            }
+                        },
+                    )
+                    nativePicker = dialog
+                    runCatching { dialog.show() }.onFailure { err ->
+                        nativePicker = null
+                        pickerSessionId = null
+                        pickerColumns.clear()
+                        session?.renderHostResult(
+                            requestId,
+                            result = JSONObject()
+                                .put("status", "error")
+                                .put("errMsg", err.message ?: "showPickerView:fail unable to present picker"),
+                        )
+                    }
+                }
+            }
+
+            else -> {
+                session?.renderHostResult(
+                    requestId,
+                    result = JSONObject()
+                        .put("status", "error")
+                        .put("errMsg", "unsupported host request: $method"),
+                )
+            }
+        }
     }
 
     override fun commandResult(command: String, result: Any?) {

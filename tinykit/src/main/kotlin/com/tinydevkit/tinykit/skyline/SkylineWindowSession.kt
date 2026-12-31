@@ -42,6 +42,7 @@ class SkylineWindowSession(
 
     val isDisposed: Boolean get() = disposed
     val pageCount: Int get() = pageStackOrder.size
+    val textureHost: SkylineTextureHost = SkylineTextureHost(engine?.renderer)
 
     private val flutterView: FlutterView = FlutterView(context, FlutterTextureView(context))
 
@@ -207,6 +208,7 @@ class SkylineWindowSession(
         visiblePageIds.clear()
         TinySkylineNative.lib.tiny_skyline_register_host_event_callback(windowId, null, null)
         TinySkylineNative.lib.tiny_skyline_window_destroy(windowId)
+        textureHost.dispose()
         val eng = engine
         engine = null
         mainHandler.post {

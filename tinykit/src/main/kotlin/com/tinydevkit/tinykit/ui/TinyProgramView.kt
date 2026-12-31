@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
@@ -68,6 +70,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -146,13 +149,14 @@ fun TinyProgramView(
 
     val currentPagePath = uiState?.path?.ifEmpty { program.app.firstPage } ?: program.app.firstPage
     val tabBar = uiState?.tabBar?.takeIf { it.visible && !it.custom && it.items.isNotEmpty() }
+    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.White),
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize().imePadding()) {
             if (tabBar != null && tabBar.position == "top") {
                 val topPad = if (uiState?.isCustomNavigation == true) 0.dp else 44.dp
                 Box(
@@ -184,7 +188,7 @@ fun TinyProgramView(
                 )
             }
 
-            if (tabBar != null && tabBar.position != "top") {
+            if (tabBar != null && tabBar.position != "top" && !imeVisible) {
                 TinyTabBar(
                     tabBar = tabBar,
                     program = program,
