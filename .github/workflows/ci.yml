@@ -1,0 +1,174 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TINY_CORE_REF: main
+  TINY_WEB_REF: main
+
+jobs:
+  build-host-js:
+    name: Build @tiny-devkit/host-android bundles
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve sibling refs
+        id: sibling-refs
+        env:
+          HEAD_BRANCH: ${{ github.head_ref || github.ref_name }}
+          FALLBACK_CORE_REF: ${{ env.TINY_CORE_REF }}
+          FALLBACK_WEB_REF: ${{ env.TINY_WEB_REF }}
+        run: |
+          resolve_ref() {
+            local repo="$1"
+            local fallback="$2"
+            if [ -n "$HEAD_BRANCH" ] && [ "$HEAD_BRANCH" != "$fallback" ]; then
+              if git ls-remote --exit-code --heads "https://github.com/${repo}.git" "refs/heads/${HEAD_BRANCH}" >/dev/null 2>&1; then
+                echo "$HEAD_BRANCH"
+                return
+              fi
+            fi
+            echo "$fallback"
+          }
+          tiny_ref="$(resolve_ref tiny-devkit/tiny "$FALLBACK_CORE_REF")"
+          web_ref="$(resolve_ref tiny-devkit/tiny-web "$FALLBACK_WEB_REF")"
+          echo "tiny=$tiny_ref" >> "$GITHUB_OUTPUT"
+          echo "tiny_web=$web_ref" >> "$GITHUB_OUTPUT"
+          echo "Resolved sibling refs: tiny=${tiny_ref}, tiny-web=${web_ref}"
+      - name: Checkout tiny-android
+        uses: actions/checkout@v4
+        with:
+          path: tiny-android
+      - name: Checkout tiny
+        uses: actions/checkout@v4
+        with:
+          repository: tiny-devkit/tiny
+          ref: ${{ steps.sibling-refs.outputs.tiny }}
+          path: tiny
+      - name: Checkout tiny-web
+        uses: actions/checkout@v4
+        with:
+          repository: tiny-devkit/tiny-web
+          ref: ${{ steps.sibling-refs.outputs.tiny_web }}
+          path: tiny-web
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12.30.1
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Install wasm-pack
+        env:
+          WASM_PACK_VERSION: v0.14.0
+        run: |
+          set -euo pipefail
+          archive="wasm-pack-${WASM_PACK_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          curl -sSfL "https://github.com/rustwasm/wasm-pack/releases/download/${WASM_PACK_VERSION}/${archive}" -o "/tmp/${archive}"
+          tar -xzf "/tmp/${archive}" -C /tmp
+          install -m 755 "/tmp/wasm-pack-${WASM_PACK_VERSION}-x86_64-unknown-linux-musl/wasm-pack" "$HOME/.cargo/bin/wasm-pack"
+      - name: Install wasm-bindgen
+        run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
+      - name: Configure meta-workspace
+        run: |
+          rm -f tiny/pnpm-workspace.yaml tiny/pnpm-lock.yaml
+          cat <<'EOF' > pnpm-workspace.yaml
+          packages:
+            - 'tiny/packages/*'
+            - 'tiny/components/*'
+            - 'tiny/native/host-core-wasm'
+            - 'tiny/native/skyline-css-wasm'
+            - 'tiny-web/host'
+            - 'tiny-android/host'
+          linkWorkspacePackages: true
+          preferWorkspacePackages: true
+          verifyDepsBeforeRun: false
+          allowBuilds:
+            esbuild: true
+            wasm-pack: true
+          EOF
+      - name: Install workspace
+        run: pnpm install --no-frozen-lockfile
+      - name: Build @tiny-devkit/host-android
+        run: pnpm --filter @tiny-devkit/host-android... build
+      - name: Typecheck @tiny-devkit/host-android
+        run: pnpm --filter @tiny-devkit/host-android typecheck
+
+  tinykit-unit-tests:
+    name: TinyKit Kotlin unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve sibling refs
+        id: sibling-refs
+        env:
+          HEAD_BRANCH: ${{ github.head_ref || github.ref_name }}
+          FALLBACK_CORE_REF: ${{ env.TINY_CORE_REF }}
+        run: |
+          tiny_ref="$FALLBACK_CORE_REF"
+          if [ -n "$HEAD_BRANCH" ] && [ "$HEAD_BRANCH" != "$FALLBACK_CORE_REF" ]; then
+            if git ls-remote --exit-code --heads "https://github.com/tiny-devkit/tiny.git" "refs/heads/${HEAD_BRANCH}" >/dev/null 2>&1; then
+              tiny_ref="$HEAD_BRANCH"
+            fi
+          fi
+          echo "tiny=$tiny_ref" >> "$GITHUB_OUTPUT"
+          echo "Resolved sibling ref: tiny=${tiny_ref}"
+      - name: Checkout tiny-android
+        uses: actions/checkout@v4
+        with:
+          path: tiny-android
+      - name: Checkout tiny
+        uses: actions/checkout@v4
+        with:
+          repository: tiny-devkit/tiny
+          ref: ${{ steps.sibling-refs.outputs.tiny }}
+          path: tiny
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Generate UniFFI Kotlin bindings
+        run: |
+          set -euo pipefail
+          cargo build -p tiny-host-core-ffi --manifest-path tiny/native/Cargo.toml
+          mkdir -p tiny-android/tinykit/src/main/java
+          cargo run -p tiny-host-core-ffi --features cli --bin uniffi-bindgen --manifest-path tiny/native/Cargo.toml -- \
+            generate \
+            --library tiny/native/target/debug/libtiny_host_core_ffi.so \
+            --language kotlin \
+            --out-dir tiny-android/tinykit/src/main/java
+      - name: Build Flutter Skyline Android AAR
+        working-directory: tiny-android
+        env:
+          TINY_CORE_DIR: ../tiny
+          PUB_HOSTED_URL: https://pub.dev
+          FLUTTER_STORAGE_BASE_URL: https://storage.googleapis.com
+        run: node scripts/build-flutter-aar.mjs
+      - name: Run TinyKit unit tests
+        working-directory: tiny-android
+        env:
+          FLUTTER_STORAGE_BASE_URL: https://storage.googleapis.com
+        run: ./gradlew :tinykit:testDebugUnitTest --no-daemon
