@@ -134,6 +134,19 @@ object SkylineEnginePool {
 
     fun resolvePageRoute(pageId: String): PageRoute? = pageRoutes[pageId]
 
+    internal fun parseWorkletHash(raw: String): Long =
+        raw.toULongOrNull()?.toLong() ?: raw.toDoubleOrNull()?.toLong() ?: 0L
+
+    internal fun resolveWorkletRoute(pageId: String): PageRoute? {
+        pageRoutes[pageId]?.let { return it }
+        val numeric = pageId.toIntOrNull()
+        if (numeric != null && numeric > 0) {
+            val winId = activeWindowId()
+            if (winId != 0) return PageRoute(winId, numeric)
+        }
+        return null
+    }
+
     fun activeWindowId(): Int = pageRoutes.values.lastOrNull()?.windowId
         ?: TinySkylineNative.lib.tiny_skyline_latest_window_id()
 
@@ -246,24 +259,23 @@ object SkylineEnginePool {
         }
 
         override fun workletRegisterMapper(
-            numericPageId: Int,
+            pageId: String,
             nodeId: String,
             depsJson: String,
             workletHash: String,
             asString: String,
             closureJson: String,
         ): Int {
-            val winId = activeWindowId()
-            if (winId == 0) return 0
+            val route = resolveWorkletRoute(pageId) ?: return 0
             val depsArr = runCatching { JSONArray(depsJson) }.getOrElse { JSONArray() }
             val deps = IntArray(depsArr.length()) { depsArr.optInt(it) }
             val nodeBytes = TinySkylineNative.utf8(nodeId)
             val codeBytes = TinySkylineNative.utf8(asString)
             val closureBytes = TinySkylineNative.utf8(closureJson)
-            val hashLong = workletHash.toLongOrNull() ?: workletHash.hashCode().toLong()
+            val hashLong = parseWorkletHash(workletHash)
             return TinySkylineNative.lib.tiny_skyline_worklet_register_mapper(
-                winId,
-                numericPageId,
+                route.windowId,
+                route.numericPageId,
                 nodeBytes,
                 nodeBytes.size.toLong(),
                 deps,
@@ -283,23 +295,22 @@ object SkylineEnginePool {
         }
 
         override fun workletRegisterEventBinding(
-            numericPageId: Int,
+            pageId: String,
             nodeId: String,
             eventName: String,
             workletHash: String,
             asString: String,
             closureJson: String,
         ) {
-            val winId = activeWindowId()
-            if (winId == 0) return
+            val route = resolveWorkletRoute(pageId) ?: return
             val nodeBytes = TinySkylineNative.utf8(nodeId)
             val eventBytes = TinySkylineNative.utf8(eventName)
             val codeBytes = TinySkylineNative.utf8(asString)
             val closureBytes = TinySkylineNative.utf8(closureJson)
-            val hashLong = workletHash.toLongOrNull() ?: workletHash.hashCode().toLong()
+            val hashLong = parseWorkletHash(workletHash)
             TinySkylineNative.lib.tiny_skyline_worklet_register_event_binding(
-                winId,
-                numericPageId,
+                route.windowId,
+                route.numericPageId,
                 nodeBytes,
                 nodeBytes.size.toLong(),
                 eventBytes,
@@ -312,14 +323,13 @@ object SkylineEnginePool {
             )
         }
 
-        override fun workletUnregisterEventBinding(numericPageId: Int, nodeId: String, eventName: String) {
-            val winId = activeWindowId()
-            if (winId == 0) return
+        override fun workletUnregisterEventBinding(pageId: String, nodeId: String, eventName: String) {
+            val route = resolveWorkletRoute(pageId) ?: return
             val nodeBytes = TinySkylineNative.utf8(nodeId)
             val eventBytes = TinySkylineNative.utf8(eventName)
             TinySkylineNative.lib.tiny_skyline_worklet_unregister_event_binding(
-                winId,
-                numericPageId,
+                route.windowId,
+                route.numericPageId,
                 nodeBytes,
                 nodeBytes.size.toLong(),
                 eventBytes,

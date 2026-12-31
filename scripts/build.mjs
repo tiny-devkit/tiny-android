@@ -125,10 +125,11 @@ async function ensureHostCoreFfi() {
 async function ensureV8Jni() {
   const soPath = path.join(androidDir, 'tinykit/src/main/jniLibs/arm64-v8a/libtiny_v8_jni.so')
   const vmPath = path.join(androidDir, 'tinykit/src/main/jniLibs/arm64-v8a/libv8android.so')
-  const cppPath = path.join(androidDir, 'tinykit/src/main/cpp/tiny_v8_jni.cpp')
+  const cppDir = path.join(androidDir, 'tinykit/src/main/cpp')
+  const newestCpp = newestMtimeIn(cppDir)
   const stale = !fs.existsSync(soPath)
     || !fs.existsSync(vmPath)
-    || (fs.existsSync(cppPath) && fs.statSync(cppPath).mtimeMs > fs.statSync(soPath).mtimeMs)
+    || (newestCpp > 0 && newestCpp > fs.statSync(soPath).mtimeMs)
   if (!process.argv.includes('--force-native') && !stale) {
     console.log('  reusing existing V8 Android JNI libraries')
     return

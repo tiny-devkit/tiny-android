@@ -34,7 +34,7 @@ interface SkylineServiceBridgeHandler {
     fun workletStartAnimation(sharedId: Int, specJson: String) {}
     fun workletCancelAnimation(sharedId: Int) {}
     fun workletRegisterMapper(
-        numericPageId: Int,
+        pageId: String,
         nodeId: String,
         depsJson: String,
         workletHash: String,
@@ -43,12 +43,12 @@ interface SkylineServiceBridgeHandler {
     ): Int = 0
     fun workletUnregisterMapper(mapperId: Int) {}
     fun workletRegisterEventBinding(
-        numericPageId: Int,
+        pageId: String,
         nodeId: String,
         eventName: String,
         workletHash: String,
         asString: String,
         closureJson: String,
     ) {}
-    fun workletUnregisterEventBinding(numericPageId: Int, nodeId: String, eventName: String) {}
+    fun workletUnregisterEventBinding(pageId: String, nodeId: String, eventName: String) {}
 }

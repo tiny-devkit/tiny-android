@@ -417,7 +417,7 @@ class V8ServiceEngine(
                 }
                 "__tinyWorkletRegisterMapper" -> {
                     val id = skylineBridge?.workletRegisterMapper(
-                        numericPageId = args.getOrNull(0)?.toDoubleOrNull()?.toInt() ?: 1,
+                        pageId = args.getOrNull(0) ?: "",
                         nodeId = args.getOrNull(1) ?: "",
                         depsJson = args.getOrNull(2) ?: "[]",
                         workletHash = args.getOrNull(3) ?: "0",
@@ -433,7 +433,7 @@ class V8ServiceEngine(
                 }
                 "__tinyWorkletRegisterEventBinding" -> {
                     skylineBridge?.workletRegisterEventBinding(
-                        numericPageId = args.getOrNull(0)?.toDoubleOrNull()?.toInt() ?: 1,
+                        pageId = args.getOrNull(0) ?: "",
                         nodeId = args.getOrNull(1) ?: "",
                         eventName = args.getOrNull(2) ?: "",
                         workletHash = args.getOrNull(3) ?: "0",
@@ -444,7 +444,7 @@ class V8ServiceEngine(
                 }
                 "__tinyWorkletUnregisterEventBinding" -> {
                     skylineBridge?.workletUnregisterEventBinding(
-                        numericPageId = args.getOrNull(0)?.toDoubleOrNull()?.toInt() ?: 1,
+                        pageId = args.getOrNull(0) ?: "",
                         nodeId = args.getOrNull(1) ?: "",
                         eventName = args.getOrNull(2) ?: "",
                     )
