@@ -7,8 +7,12 @@ import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import com.tinydevkit.tinykit.TinyAssetProvider
+import com.tinydevkit.tinykit.rendering.PageShellConfig
+import com.tinydevkit.tinykit.rendering.TinyColorUtils
 import com.tinydevkit.tinykit.rendering.TinyRenderSurface
 import org.json.JSONObject
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 /**
  * Thin coordinator facade for one native Android Skyline page surface
@@ -51,6 +55,13 @@ class SkylineRenderSurface(
     private val windowId: Int
     private val numericPageId: Int
     private var destroyed = false
+    private var pageConfig = PageShellConfig()
+    private var currentPageScrollTop = 0.0
+    private var pullDownRefreshing = false
+    private var scrollToSeq = 0
+    private var refreshSeq = 0
+    private var lastScrollToTop = 0f
+    private var lastScrollToDurationMs = 0
 
     private val codec = SkylineBridgeCodec(pageId)
     private val gateway: RustSkylinePageGateway
@@ -118,6 +129,9 @@ class SkylineRenderSurface(
             codec = codec,
             touchController = touchController,
         )
+        eventTranslator.onPageScroll = { top ->
+            currentPageScrollTop = top
+        }
         canvasRenderer = SkylineCanvasRenderer(
             textureHost = session.textureHost,
             gateway = gateway,
@@ -168,6 +182,110 @@ class SkylineRenderSurface(
     override fun dismissKeyboard() {
         if (destroyed) return
         gateway.setInputFocused(0)
+    }
+
+    override fun applyPageConfig(config: PageShellConfig) {
+        if (destroyed) return
+        pageConfig = config
+        if (ownsSessionView) {
+            mainHandler.post {
+                if (!destroyed) {
+                    session.hostView.setBackgroundColor(TinyColorUtils.parseHex(config.backgroundColor))
+                }
+            }
+        }
+        pushPagePropsToFlutter()
+    }
+
+    override fun setPullDownRefreshing(active: Boolean) {
+        if (destroyed) return
+        pullDownRefreshing = active
+        refreshSeq += 1
+        if (refreshSeq == 0) refreshSeq = 1
+        pushPagePropsToFlutter()
+    }
+
+    override fun scrollTo(scrollTop: Double?, durationMs: Int, selector: String?, offsetTop: Double) {
+        if (destroyed) return
+        var targetTop = scrollTop ?: 0.0
+        if (!selector.isNullOrBlank()) {
+            val nodeId = findNodeId(selector)
+            if (nodeId != null) {
+                val measured = gateway.measure(listOf(nodeId))
+                val rect = measured.optJSONObject(nodeId)
+                if (rect != null && rect.has("top")) {
+                    targetTop = maxOf(0.0, currentPageScrollTop + rect.optDouble("top", 0.0) + offsetTop)
+                }
+            }
+        }
+        lastScrollToTop = maxOf(0.0, targetTop).toFloat()
+        lastScrollToDurationMs = maxOf(0, durationMs)
+        scrollToSeq += 1
+        if (scrollToSeq == 0) scrollToSeq = 1
+        pushPagePropsToFlutter()
+    }
+
+    private fun pushPagePropsToFlutter() {
+        val bgColor = TinyColorUtils.parseHex(pageConfig.backgroundColor)
+        val bg = TinyColorUtils.rgbaBytes(pageConfig.backgroundColor)
+        val bgTop = TinyColorUtils.rgbaBytes(pageConfig.backgroundColorTop, bgColor)
+        val bgBottom = TinyColorUtils.rgbaBytes(pageConfig.backgroundColorBottom, bgColor)
+        val textStyleByte: Byte = if (pageConfig.backgroundTextStyle.equals("light", ignoreCase = true)) 1 else 0
+        var flags = 0
+        if (pageConfig.disableScroll) flags = flags or 1
+        if (pageConfig.enablePullDownRefresh) flags = flags or 2
+        if (pullDownRefreshing) flags = flags or 4
+
+        val buf = ByteBuffer.allocate(47).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put(0x54).put(0x53).put(0x52).put(0x4F) // "TSRO"
+        buf.putShort(1) // version = 1
+        buf.putShort(0) // reserved
+        buf.putInt(1) // op_count = 1
+        buf.put(0x53) // SetPageProps
+        buf.put(bg)
+        buf.put(bgTop)
+        buf.put(bgBottom)
+        buf.put(textStyleByte)
+        buf.put(flags.toByte())
+        buf.putFloat(pageConfig.onReachBottomDistance)
+        buf.putFloat(lastScrollToTop)
+        buf.putInt(lastScrollToDurationMs)
+        buf.putInt(scrollToSeq)
+        buf.putInt(refreshSeq)
+        gateway.enqueueRenderOps(buf.array())
+    }
+
+    private fun findNodeId(rawSelector: String): String? {
+        val trimmed = rawSelector.trim()
+        if (trimmed.isEmpty()) return null
+        val root = gateway.inspectTree() as? JSONObject ?: return null
+        val targetDomId = if (trimmed.startsWith("#")) trimmed.substring(1) else null
+        val targetClass = if (trimmed.startsWith(".")) trimmed.substring(1) else null
+        return searchTree(root, targetDomId, targetClass)
+    }
+
+    private fun searchTree(node: JSONObject, domId: String?, className: String?): String? {
+        val id = node.optString("id")
+        if (id.isNotEmpty()) {
+            if (domId != null && node.optString("domId") == domId) return id
+            if (className != null) {
+                val classes = node.optJSONArray("classes")
+                if (classes != null) {
+                    for (i in 0 until classes.length()) {
+                        if (classes.optString(i) == className) return id
+                    }
+                }
+            }
+        }
+        val children = node.optJSONArray("children")
+        if (children != null) {
+            for (i in 0 until children.length()) {
+                val child = children.optJSONObject(i) ?: continue
+                val found = searchTree(child, domId, className)
+                if (found != null) return found
+            }
+        }
+        return null
     }
 
     override fun sharesRenderHost(other: TinyRenderSurface): Boolean =

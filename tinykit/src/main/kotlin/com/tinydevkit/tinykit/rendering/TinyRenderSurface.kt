@@ -22,6 +22,9 @@ interface TinyRenderSurface {
     fun sendHostEvent(name: String, payload: JSONObject = JSONObject())
     fun setVisible(visible: Boolean)
     fun dismissKeyboard()
+    fun applyPageConfig(config: PageShellConfig) {}
+    fun setPullDownRefreshing(active: Boolean) {}
+    fun scrollTo(scrollTop: Double?, durationMs: Int, selector: String?, offsetTop: Double) {}
     fun destroy()
 
     fun sharesRenderHost(other: TinyRenderSurface): Boolean = false

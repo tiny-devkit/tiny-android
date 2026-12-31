@@ -3,7 +3,9 @@ package com.tinydevkit.tinykit.rendering
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.AnimatorSet
+import android.animation.ArgbEvaluator
 import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
@@ -18,6 +20,10 @@ import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.animation.AccelerateDecelerateInterpolator
+import android.view.animation.AccelerateInterpolator
+import android.view.animation.DecelerateInterpolator
+import android.view.animation.LinearInterpolator
 import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -46,7 +52,9 @@ class TinyPageContainerView(
     private var nav: NavState,
     private var title: String,
     private var canBack: Boolean,
+    private var showHome: Boolean = false,
     private val onBack: () -> Unit,
+    private val onHome: () -> Unit = {},
 ) : FrameLayout(context) {
 
     private val density = resources.displayMetrics.density.coerceAtLeast(1f)
@@ -59,6 +67,10 @@ class TinyPageContainerView(
     private val loadingSpinner = ProgressBar(context, null, android.R.attr.progressBarStyleSmall)
     private val titleView = TextView(context)
     private val backButton = ChevronBackView(context)
+    private val homeButton = HomeIconView(context)
+    private var currentNavBgColor: Int = Color.WHITE
+    private var currentNavFgColor: Int = Color.rgb(17, 17, 17)
+    private var navColorAnimator: ValueAnimator? = null
 
     val isCustomNavigation: Boolean get() = nav.custom
 
@@ -82,6 +94,10 @@ class TinyPageContainerView(
         backButton.contentDescription = "返回"
         backButton.setOnClickListener { onBack() }
         navBarView.addView(backButton)
+
+        homeButton.contentDescription = "首页"
+        homeButton.setOnClickListener { onHome() }
+        navBarView.addView(homeButton)
 
         titleRow.orientation = LinearLayout.HORIZONTAL
         titleRow.gravity = Gravity.CENTER
@@ -117,8 +133,12 @@ class TinyPageContainerView(
             insets
         }
 
-        applyNavAppearance()
+        applyNavAppearance(animation = null)
         applyLayoutBounds()
+    }
+
+    fun setPageBackgroundColor(color: Int) {
+        setBackgroundColor(color)
     }
 
     private fun resolveStatusBarTopPx(insets: WindowInsetsCompat?): Int {
@@ -129,12 +149,19 @@ class TinyPageContainerView(
         return if (top > 0) top else fallbackStatusBarPx
     }
 
-    fun updateNav(nav: NavState, title: String, canBack: Boolean) {
-        val layoutChanged = this.nav.custom != nav.custom
+    fun updateNav(
+        nav: NavState,
+        title: String,
+        canBack: Boolean,
+        showHome: Boolean? = null,
+        animation: NavColorAnimation? = null,
+    ) {
+        val layoutChanged = this.nav.custom != nav.custom || this.canBack != canBack || (showHome != null && this.showHome != showHome)
         this.nav = nav
         this.title = title
         this.canBack = canBack
-        applyNavAppearance()
+        if (showHome != null) this.showHome = showHome
+        applyNavAppearance(animation = animation)
         if (layoutChanged) {
             applyLayoutBounds()
             requestLayout()
@@ -179,6 +206,10 @@ class TinyPageContainerView(
             marginStart = dp(6f)
             topMargin = statusBarTopPx + (barHeightPx - backSize) / 2
         }
+        homeButton.layoutParams = LayoutParams(backSize, backSize, Gravity.TOP or Gravity.START).apply {
+            marginStart = dp(if (canBack) 42f else 8f)
+            topMargin = statusBarTopPx + (barHeightPx - backSize) / 2
+        }
 
         val sidePad = dp(104f)
         titleRow.layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, barHeightPx, Gravity.TOP).apply {
@@ -196,16 +227,51 @@ class TinyPageContainerView(
         navBarView.bringToFront()
     }
 
-    private fun applyNavAppearance() {
+    private fun applyNavAppearance(animation: NavColorAnimation?) {
         val isWhite = nav.textStyle.equals("white", ignoreCase = true)
-        val fgColor = if (isWhite) Color.WHITE else Color.rgb(17, 17, 17)
-        navBarView.setBackgroundColor(parseHexColor(nav.backgroundColor, Color.WHITE))
+        val targetFg = if (isWhite) Color.WHITE else Color.rgb(17, 17, 17)
+        val targetBg = parseHexColor(nav.backgroundColor, Color.WHITE)
         titleView.text = title
-        titleView.setTextColor(fgColor)
-        backButton.setStrokeColor(fgColor)
         backButton.visibility = if (canBack) View.VISIBLE else View.GONE
+        homeButton.visibility = if (showHome) View.VISIBLE else View.GONE
         loadingSpinner.visibility = if (nav.loading) View.VISIBLE else View.GONE
         navBarView.visibility = if (nav.custom) View.GONE else View.VISIBLE
+
+        navColorAnimator?.cancel()
+        navColorAnimator = null
+        if (animation != null && animation.durationMs > 0) {
+            val startBg = currentNavBgColor
+            val startFg = currentNavFgColor
+            val evaluator = ArgbEvaluator()
+            navColorAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = animation.durationMs.toLong()
+                interpolator = when (animation.timingFunc) {
+                    "easeIn" -> AccelerateInterpolator()
+                    "easeOut" -> DecelerateInterpolator()
+                    "easeInOut" -> AccelerateDecelerateInterpolator()
+                    else -> LinearInterpolator()
+                }
+                addUpdateListener { anim ->
+                    val frac = anim.animatedValue as Float
+                    val bg = evaluator.evaluate(frac, startBg, targetBg) as Int
+                    val fg = evaluator.evaluate(frac, startFg, targetFg) as Int
+                    currentNavBgColor = bg
+                    currentNavFgColor = fg
+                    navBarView.setBackgroundColor(bg)
+                    titleView.setTextColor(fg)
+                    backButton.setStrokeColor(fg)
+                    homeButton.setStrokeColor(fg)
+                }
+                start()
+            }
+        } else {
+            currentNavBgColor = targetBg
+            currentNavFgColor = targetFg
+            navBarView.setBackgroundColor(targetBg)
+            titleView.setTextColor(targetFg)
+            backButton.setStrokeColor(targetFg)
+            homeButton.setStrokeColor(targetFg)
+        }
     }
 
     private fun parseHexColor(raw: String, fallback: Int): Int {
@@ -248,6 +314,40 @@ class TinyPageContainerView(
             path.moveTo(cx + w * 0.45f, cy - halfH)
             path.lineTo(cx - w * 0.55f, cy)
             path.lineTo(cx + w * 0.45f, cy + halfH)
+            canvas.drawPath(path, paint)
+        }
+    }
+
+    private class HomeIconView(context: Context) : View(context) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+            color = Color.BLACK
+            strokeWidth = context.resources.displayMetrics.density * 1.8f
+        }
+        private val path = Path()
+
+        fun setStrokeColor(color: Int) {
+            paint.color = color
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val cx = width * 0.5f
+            val cy = height * 0.5f
+            val d = context.resources.displayMetrics.density
+            path.reset()
+            // Roof
+            path.moveTo(cx - 8f * d, cy - 0.5f * d)
+            path.lineTo(cx, cy - 7.5f * d)
+            path.lineTo(cx + 8f * d, cy - 0.5f * d)
+            // Walls
+            path.moveTo(cx - 5.5f * d, cy + 1f * d)
+            path.lineTo(cx - 5.5f * d, cy + 7.5f * d)
+            path.lineTo(cx + 5.5f * d, cy + 7.5f * d)
+            path.lineTo(cx + 5.5f * d, cy + 1f * d)
             canvas.drawPath(path, paint)
         }
     }

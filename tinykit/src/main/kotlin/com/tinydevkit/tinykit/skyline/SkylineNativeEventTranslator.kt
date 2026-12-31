@@ -21,6 +21,7 @@ class SkylineNativeEventTranslator(
     }
 
     var onRequestNavigateBack: (() -> Unit)? = null
+    var onPageScroll: ((Double) -> Unit)? = null
 
     fun translate(
         windowId: Int,
@@ -208,6 +209,26 @@ class SkylineNativeEventTranslator(
                 JSONObject().put("requestId", jsonObj.optLong("requestId", 0L))
                     .put("pngBase64", jsonObj.optString("pngBase64", "")),
             )
+            TinySkylineNative.EVT_PAGE_SCROLL -> {
+                val scrollTop = jsonObj.optDouble("scrollTop", 0.0)
+                val scrollLeft = jsonObj.optDouble("scrollLeft", 0.0)
+                onPageScroll?.invoke(scrollTop)
+                codec.emitPageEvent(
+                    "scroll",
+                    JSONObject().put("scrollTop", scrollTop).put("scrollLeft", scrollLeft),
+                )
+            }
+            TinySkylineNative.EVT_PAGE_REACH_BOTTOM -> codec.emitPageEvent(
+                "reachBottom",
+                JSONObject()
+                    .put("scrollTop", jsonObj.optDouble("scrollTop", 0.0))
+                    .put("scrollHeight", jsonObj.optDouble("scrollHeight", 0.0)),
+            )
+            TinySkylineNative.EVT_PAGE_PULL_DOWN_REFRESH -> codec.emitPageEvent(
+                "pullDownRefresh",
+                JSONObject().put("distance", jsonObj.optDouble("dy", 0.0)),
+            )
+            TinySkylineNative.EVT_PAGE_SCROLL_DONE -> Unit
         }
     }
 

@@ -149,6 +149,7 @@ class TinyKitUnitTest {
             override fun applyOpsBinary(data: ByteArray) {
                 appliedOps.add(data)
             }
+            override fun enqueueRenderOps(data: ByteArray) {}
             override fun playAnimation(json: String) {}
             override fun clearAnimation(json: String) {}
             override fun setTextureId(nodeId: String, textureId: Long) {}
@@ -288,6 +289,7 @@ class TinyKitUnitTest {
             override fun appendSourceStylesheet(path: String, content: String, scopeId: Int) {}
             override fun setViewport(width: Float, height: Float, scale: Float) {}
             override fun applyOpsBinary(data: ByteArray) {}
+            override fun enqueueRenderOps(data: ByteArray) {}
             override fun playAnimation(json: String) {}
             override fun clearAnimation(json: String) {}
             override fun setTextureId(nodeId: String, textureId: Long) {}

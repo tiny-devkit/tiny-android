@@ -18,6 +18,7 @@ interface SkylinePageCommandGateway {
     fun appendSourceStylesheet(path: String, content: String, scopeId: Int)
     fun setViewport(width: Float, height: Float, scale: Float)
     fun applyOpsBinary(data: ByteArray)
+    fun enqueueRenderOps(data: ByteArray)
     fun playAnimation(json: String)
     fun clearAnimation(json: String)
     fun setTextureId(nodeId: String, textureId: Long)
@@ -80,6 +81,11 @@ class RustSkylinePageGateway(
     override fun applyOpsBinary(data: ByteArray) {
         if (data.isEmpty()) return
         lib.tiny_skyline_page_apply_ops_binary(windowId, numericPageId, data, data.size.toLong())
+    }
+
+    override fun enqueueRenderOps(data: ByteArray) {
+        if (data.isEmpty()) return
+        lib.tiny_skyline_page_enqueue_render_ops(windowId, numericPageId, data, data.size.toLong())
     }
 
     override fun playAnimation(json: String) {

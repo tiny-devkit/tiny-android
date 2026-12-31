@@ -80,6 +80,15 @@ class SkylineBridgeCodec(val pageId: String) {
         )
     }
 
+    fun emitPageEvent(method: String, payload: JSONObject) {
+        sendMessage(
+            kind = "event",
+            domain = "page",
+            method = method,
+            payload = payload,
+        )
+    }
+
     fun emitPointerEvent(name: String, hit: JSONObject, x: Double, y: Double, touchId: Int) {
         val targetId = hit.optString("targetId")
         if (targetId.isEmpty()) return

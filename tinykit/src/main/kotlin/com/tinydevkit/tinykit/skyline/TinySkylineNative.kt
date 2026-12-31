@@ -108,6 +108,13 @@ interface TinySkylineNativeLib : Library {
         tsnoLen: Long,
     ): Int
 
+    fun tiny_skyline_page_enqueue_render_ops(
+        windowId: Int,
+        pageId: Int,
+        opsPtr: ByteArray,
+        opsLen: Long,
+    ): Int
+
     fun tiny_skyline_page_play_animation_json(
         windowId: Int,
         pageId: Int,
@@ -312,6 +319,10 @@ object TinySkylineNative {
     const val EVT_DRAGGING = 26
     const val EVT_DRAG_END = 27
     const val EVT_INPUT_CONFIRM = 28
+    const val EVT_PAGE_SCROLL = 29
+    const val EVT_PAGE_REACH_BOTTOM = 30
+    const val EVT_PAGE_PULL_DOWN_REFRESH = 31
+    const val EVT_PAGE_SCROLL_DONE = 32
 
     val lib: TinySkylineNativeLib by lazy {
         Native.load("tiny_host_core_ffi", TinySkylineNativeLib::class.java).also {

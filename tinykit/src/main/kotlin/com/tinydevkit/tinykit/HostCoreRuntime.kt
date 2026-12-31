@@ -1,6 +1,9 @@
 package com.tinydevkit.tinykit
 
+import android.app.Activity
 import android.app.AlertDialog
+import android.content.pm.ActivityInfo
+import android.content.ContextWrapper
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -17,6 +20,9 @@ import android.os.Vibrator
 import android.util.Log
 import android.view.View
 import android.widget.Toast
+import com.tinydevkit.tinykit.rendering.NavColorAnimation
+import com.tinydevkit.tinykit.rendering.PageShellConfig
+import com.tinydevkit.tinykit.rendering.TinyColorUtils
 import com.tinydevkit.tinykit.rendering.TinyPageContainerView
 import com.tinydevkit.tinykit.rendering.TinyPageStackHost
 import com.tinydevkit.tinykit.rendering.TinyRenderSurface
@@ -112,6 +118,9 @@ class HostCoreRuntime(
     private val surfaces = ConcurrentHashMap<String, TinyRenderSurface>()
     private val pageContainers = LinkedHashMap<String, TinyPageContainerView>()
     private val pageNavOverrides = HashMap<String, NavOverride>()
+    private val pagePaths = HashMap<String, String>()
+    private val pageShellConfigs = HashMap<String, PageShellConfig>()
+    private val pageHomeButtonHidden = HashSet<String>()
     private val deferredDestroyIds = LinkedHashSet<String>()
 
     @Volatile
@@ -244,15 +253,25 @@ class HostCoreRuntime(
         }
     }
 
+    private var lastViewportWidthDp: Int = 0
+    private var lastViewportHeightDp: Int = 0
+
     fun updateWindowSize(widthDp: Double, heightDp: Double) {
         if (closed || widthDp <= 0.0 || heightDp <= 0.0) return
+        val w = widthDp.toInt()
+        val h = heightDp.toInt()
+        if (w == lastViewportWidthDp && h == lastViewportHeightDp) return
+        val hadInitialSize = lastViewportWidthDp > 0 && lastViewportHeightDp > 0
+        lastViewportWidthDp = w
+        lastViewportHeightDp = h
         hostInfo = hostInfo.withViewport(widthDp, heightDp)
+        if (!hadInitialSize) return
         runCatching {
             session?.command(
                 JSONObject()
                     .put("type", "resize")
-                    .put("width", widthDp.toInt())
-                    .put("height", heightDp.toInt()),
+                    .put("width", w)
+                    .put("height", h),
             )
         }
     }
@@ -433,7 +452,12 @@ class HostCoreRuntime(
         }
 
         surfaces[pageId] = surface
+        val shellConfig = resolvePageShellConfig(path)
+        pagePaths[pageId] = path
+        pageShellConfigs[pageId] = shellConfig
+        surface.applyPageConfig(shellConfig)
         val stackCount = session?.pageStack()?.size ?: 0
+        val canBack = stackCount > 1
         val statusBarPx = hostInfo.statusBarHeightPx
         val pageContainer = TinyPageContainerView(
             context = context,
@@ -441,9 +465,12 @@ class HostCoreRuntime(
             fallbackStatusBarPx = statusBarPx,
             nav = navResolved.nav,
             title = navResolved.title,
-            canBack = stackCount > 1,
+            canBack = canBack,
+            showHome = shouldShowHomeButton(pageId, path, canBack),
             onBack = { back(delta = 1) },
+            onHome = { reLaunchHome() },
         )
+        pageContainer.setPageBackgroundColor(TinyColorUtils.parseHex(shellConfig.backgroundColor))
         pageContainers[pageId] = pageContainer
         stackHost.addPageContainer(pageContainer)
         setPageContainerVisible(pageId, visible = false)
@@ -456,6 +483,7 @@ class HostCoreRuntime(
         if (previousId != null && previousId != pageId) {
             surfaces[previousId]?.dismissKeyboard()
         }
+        pageShellConfigs[pageId]?.let { applyActivityOrientation(it.pageOrientation) }
         val newSurface = surfaces[pageId] ?: run {
             activePageId = pageId
             broadcastPageVisibility()
@@ -553,7 +581,12 @@ class HostCoreRuntime(
         val parsed = projectUIState(state) ?: return
         currentUIState = parsed
         parsed.pageId?.let { targetPageId ->
-            pageContainerForNav(targetPageId)?.updateNav(parsed.nav, parsed.title, parsed.canBack)
+            pageContainerForNav(targetPageId)?.updateNav(
+                parsed.nav,
+                parsed.title,
+                parsed.canBack,
+                showHome = shouldShowHomeButton(targetPageId, parsed.path, parsed.canBack),
+            )
         }
         onUIState?.invoke(parsed)
     }
@@ -614,8 +647,35 @@ class HostCoreRuntime(
                                 front.equals("white", ignoreCase = true)
                             ) "white" else "black"
                         }
-                        applyDynamicNavUpdate(targetId)
+                        applyDynamicNavUpdate(targetId, animation = parseNavAnimation(payload.optJSONObject("animation")))
                     }
+                    session?.renderHostResult(requestId, result = JSONObject().put("status", "ok"))
+                }
+            }
+
+            "page.backgroundColor" -> {
+                val targetId = pageId.ifEmpty { activePageId }
+                mainHandler.post {
+                    if (closed) return@post
+                    if (targetId != null) applyPageBackgroundUpdate(targetId, payload)
+                    session?.renderHostResult(requestId, result = JSONObject().put("status", "ok"))
+                }
+            }
+
+            "page.backgroundTextStyle" -> {
+                val targetId = pageId.ifEmpty { activePageId }
+                mainHandler.post {
+                    if (closed) return@post
+                    if (targetId != null) applyPageTextStyleUpdate(targetId, payload.optString("textStyle", "dark"))
+                    session?.renderHostResult(requestId, result = JSONObject().put("status", "ok"))
+                }
+            }
+
+            "page.orientation" -> {
+                val targetId = pageId.ifEmpty { activePageId }
+                mainHandler.post {
+                    if (closed) return@post
+                    if (targetId != null) applyPageOrientationUpdate(targetId, payload.optString("orientation", "portrait"))
                     session?.renderHostResult(requestId, result = JSONObject().put("status", "ok"))
                 }
             }
@@ -735,6 +795,14 @@ class HostCoreRuntime(
     }
 
     override fun hostDiagnostic(level: String, payload: JSONObject) {
+        val code = payload.optString("code")
+        if (code == "PULL_DOWN_REFRESH_STARTED") {
+            val targetId = payload.optString("pageId").ifEmpty { activePageId.orEmpty() }
+            if (targetId.isNotEmpty()) surfaces[targetId]?.setPullDownRefreshing(true)
+        } else if (code == "PULL_DOWN_REFRESH_STOPPED") {
+            val targetId = payload.optString("pageId").ifEmpty { activePageId.orEmpty() }
+            if (targetId.isNotEmpty()) surfaces[targetId]?.setPullDownRefreshing(false)
+        }
         val msg = "[diag:$level] $payload"
         if (level == "error") Log.e(TAG, msg) else Log.d(TAG, msg)
     }
@@ -798,6 +866,9 @@ class HostCoreRuntime(
         val surface = surfaces.remove(pageId)
         val container = pageContainers.remove(pageId)
         pageNavOverrides.remove(pageId)
+        pagePaths.remove(pageId)
+        pageShellConfigs.remove(pageId)
+        pageHomeButtonHidden.remove(pageId)
         if (container != null) {
             val sharedStillMounted = surface != null && surfaces.values.any { it.sharesRenderHost(surface) }
             if (!sharedStillMounted) {
@@ -1077,7 +1148,7 @@ class HostCoreRuntime(
                                 "black"
                             }
                         }
-                        applyDynamicNavUpdate(targetId)
+                        applyDynamicNavUpdate(targetId, animation = parseNavAnimation(params.optJSONObject("animation")))
                     }
                     replyOk()
                 }
@@ -1089,6 +1160,74 @@ class HostCoreRuntime(
                         applyDynamicNavUpdate(targetId)
                     }
                     replyOk()
+                }
+                "page.scrollTo" -> {
+                    val targetId = callerPageId?.ifEmpty { null } ?: activePageId
+                    if (targetId != null) {
+                        val scrollTop = if (params.has("scrollTop") && !params.isNull("scrollTop")) {
+                            params.optDouble("scrollTop", 0.0)
+                        } else null
+                        val duration = params.optInt("duration", 300)
+                        val selector = params.optString("selector").ifEmpty { null }
+                        val offsetTop = params.optDouble("offsetTop", 0.0)
+                        surfaces[targetId]?.scrollTo(scrollTop, duration, selector, offsetTop)
+                    }
+                    replyOk()
+                }
+                "page.backgroundColor" -> {
+                    val targetId = callerPageId?.ifEmpty { null } ?: activePageId
+                    if (targetId != null) {
+                        mainHandler.post {
+                            if (!closed) applyPageBackgroundUpdate(targetId, params)
+                        }
+                    }
+                    replyOk()
+                }
+                "page.backgroundTextStyle" -> {
+                    val targetId = callerPageId?.ifEmpty { null } ?: activePageId
+                    if (targetId != null) {
+                        val style = params.optString("textStyle", "dark")
+                        mainHandler.post {
+                            if (!closed) applyPageTextStyleUpdate(targetId, style)
+                        }
+                    }
+                    replyOk()
+                }
+                "page.hideHomeButton" -> {
+                    val targetId = callerPageId?.ifEmpty { null } ?: activePageId
+                    if (targetId != null) {
+                        mainHandler.post {
+                            if (!closed) {
+                                pageHomeButtonHidden.add(targetId)
+                                applyDynamicNavUpdate(targetId)
+                            }
+                        }
+                    }
+                    replyOk()
+                }
+                "page.orientation" -> {
+                    val targetId = callerPageId?.ifEmpty { null } ?: activePageId
+                    if (targetId != null) {
+                        val orient = params.optString("orientation", "portrait")
+                        mainHandler.post {
+                            if (!closed) applyPageOrientationUpdate(targetId, orient)
+                        }
+                    }
+                    replyOk()
+                }
+                "page.setWindowSize" -> {
+                    val w = params.optDouble("width", 0.0)
+                    val h = params.optDouble("height", 0.0)
+                    if (w > 0.0 && h > 0.0) {
+                        updateWindowSize(w, h)
+                    }
+                    replyOk()
+                }
+                "page.confirmUnload" -> {
+                    val msg = params.optString("message", "").ifEmpty { "确定离开当前页面？" }
+                    showUnloadConfirmDialog(msg) { confirmed ->
+                        replyOk(JSONObject().put("confirm", confirmed))
+                    }
                 }
                 "keyboard.hide" -> {
                     activePageId?.let { surfaces[it]?.dismissKeyboard() }
@@ -1562,21 +1701,202 @@ class HostCoreRuntime(
         }
     }
 
-    private fun applyDynamicNavUpdate(pageId: String) {
-        val ov = pageNavOverrides[pageId] ?: return
+    private fun findActivity(ctx: Context): Activity? {
+        var cur: Context? = ctx
+        while (cur is ContextWrapper) {
+            if (cur is Activity) return cur
+            cur = cur.baseContext
+        }
+        return cur as? Activity
+    }
+
+    private fun applyActivityOrientation(orientation: String) {
+        val activity = findActivity(context) ?: return
+        val requested = when (orientation.lowercase()) {
+            "landscape" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            "auto" -> ActivityInfo.SCREEN_ORIENTATION_USER
+            else -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+        if (activity.requestedOrientation != requested) {
+            activity.requestedOrientation = requested
+        }
+    }
+
+    private fun resolvePageShellConfig(rawPath: String): PageShellConfig {
+        val normalized = rawPath.trimStart('/')
+        val appWindow = manifestObj
+            .optJSONObject("app")
+            ?.optJSONObject("configuration")
+            ?.optJSONObject("effective")
+            ?.let { it.optJSONObject("window") ?: it }
+            ?: JSONObject()
+        var pageConfig = JSONObject()
+        val pages = manifestObj.optJSONArray("pages")
+        if (pages != null) {
+            for (i in 0 until pages.length()) {
+                val p = pages.optJSONObject(i) ?: continue
+                if (p.optString("path").trimStart('/') == normalized) {
+                    pageConfig = p.optJSONObject("configuration")?.optJSONObject("effective") ?: JSONObject()
+                    break
+                }
+            }
+        }
+        fun mergedString(key: String, fallback: String): String {
+            val fromPage = pageConfig.optString(key)
+            if (fromPage.isNotEmpty()) return fromPage
+            val fromApp = appWindow.optString(key)
+            if (fromApp.isNotEmpty()) return fromApp
+            return fallback
+        }
+        fun mergedBool(key: String, fallback: Boolean): Boolean {
+            if (pageConfig.has(key)) return pageConfig.optBoolean(key, fallback)
+            if (appWindow.has(key)) return appWindow.optBoolean(key, fallback)
+            return fallback
+        }
+        val bg = mergedString("backgroundColor", "#ffffff")
+        val bgTop = mergedString("backgroundColorTop", bg)
+        val bgBottom = mergedString("backgroundColorBottom", bg)
+        val textStyle = if (mergedString("backgroundTextStyle", "dark").equals("light", ignoreCase = true)) {
+            "light"
+        } else {
+            "dark"
+        }
+        val rawOrient = mergedString("pageOrientation", "portrait").lowercase()
+        val orientation = if (rawOrient == "landscape" || rawOrient == "auto") rawOrient else "portrait"
+        val reachDist = when {
+            pageConfig.has("onReachBottomDistance") -> pageConfig.optDouble("onReachBottomDistance", 50.0)
+            appWindow.has("onReachBottomDistance") -> appWindow.optDouble("onReachBottomDistance", 50.0)
+            else -> 50.0
+        }.coerceAtLeast(0.0).toFloat()
+        val homeBtn: Boolean? = when {
+            pageConfig.has("homeButton") -> pageConfig.optBoolean("homeButton")
+            appWindow.has("homeButton") -> appWindow.optBoolean("homeButton")
+            else -> null
+        }
+        return PageShellConfig(
+            enablePullDownRefresh = mergedBool("enablePullDownRefresh", false),
+            onReachBottomDistance = reachDist,
+            disableScroll = mergedBool("disableScroll", false),
+            backgroundColor = bg,
+            backgroundColorTop = bgTop,
+            backgroundColorBottom = bgBottom,
+            backgroundTextStyle = textStyle,
+            pageOrientation = orientation,
+            homeButton = homeBtn,
+        )
+    }
+
+    private fun isTabPage(rawPath: String): Boolean {
+        val normalized = rawPath.trimStart('/')
+        val list = manifestObj
+            .optJSONObject("app")
+            ?.optJSONObject("configuration")
+            ?.optJSONObject("effective")
+            ?.optJSONObject("tabBar")
+            ?.optJSONArray("list")
+            ?: return false
+        for (i in 0 until list.length()) {
+            val item = list.optJSONObject(i) ?: continue
+            if (item.optString("pagePath").trimStart('/') == normalized) return true
+        }
+        return false
+    }
+
+    private fun shouldShowHomeButton(pageId: String, path: String, canBack: Boolean): Boolean {
+        if (pageHomeButtonHidden.contains(pageId)) return false
+        pageShellConfigs[pageId]?.homeButton?.let { return it }
+        val normalized = path.trimStart('/')
+        val firstNorm = app.firstPage.trimStart('/')
+        return !canBack && !isTabPage(normalized) && normalized != firstNorm
+    }
+
+    private fun parseNavAnimation(animObj: JSONObject?): NavColorAnimation? {
+        if (animObj == null) return null
+        val duration = animObj.optInt("duration", 0)
+        if (duration <= 0) return null
+        val timing = animObj.optString("timingFunc", "linear").ifEmpty { "linear" }
+        return NavColorAnimation(durationMs = duration, timingFunc = timing)
+    }
+
+    private fun applyPageBackgroundUpdate(pageId: String, params: JSONObject) {
+        val prev = pageShellConfigs[pageId] ?: PageShellConfig()
+        val bg = params.optString("backgroundColor").ifEmpty { prev.backgroundColor }
+        val hasNewBg = params.optString("backgroundColor").isNotEmpty()
+        val top = params.optString("backgroundColorTop").ifEmpty { if (hasNewBg) bg else prev.backgroundColorTop }
+        val bottom = params.optString("backgroundColorBottom").ifEmpty { if (hasNewBg) bg else prev.backgroundColorBottom }
+        val next = prev.copy(
+            backgroundColor = bg,
+            backgroundColorTop = top,
+            backgroundColorBottom = bottom,
+        )
+        pageShellConfigs[pageId] = next
+        surfaces[pageId]?.applyPageConfig(next)
+        pageContainers[pageId]?.setPageBackgroundColor(TinyColorUtils.parseHex(next.backgroundColor))
+    }
+
+    private fun applyPageTextStyleUpdate(pageId: String, style: String) {
+        val prev = pageShellConfigs[pageId] ?: PageShellConfig()
+        val normalized = if (style.equals("light", ignoreCase = true)) "light" else "dark"
+        val next = prev.copy(backgroundTextStyle = normalized)
+        pageShellConfigs[pageId] = next
+        surfaces[pageId]?.applyPageConfig(next)
+    }
+
+    private fun applyPageOrientationUpdate(pageId: String, orientation: String) {
+        val prev = pageShellConfigs[pageId] ?: PageShellConfig()
+        val lower = orientation.lowercase()
+        val normalized = if (lower == "landscape" || lower == "auto") lower else "portrait"
+        val next = prev.copy(pageOrientation = normalized)
+        pageShellConfigs[pageId] = next
+        if (pageId == activePageId) {
+            applyActivityOrientation(normalized)
+        }
+    }
+
+    private fun showUnloadConfirmDialog(message: String, onDone: (Boolean) -> Unit) {
+        mainHandler.post {
+            if (closed) {
+                onDone(false)
+                return@post
+            }
+            var replied = false
+            fun finish(confirm: Boolean) {
+                if (replied) return
+                replied = true
+                onDone(confirm)
+            }
+            runCatching {
+                AlertDialog.Builder(context)
+                    .setMessage(message)
+                    .setPositiveButton("确定") { _, _ -> finish(true) }
+                    .setNegativeButton("取消") { _, _ -> finish(false) }
+                    .setOnCancelListener { finish(false) }
+                    .show()
+            }.onFailure { finish(true) }
+        }
+    }
+
+    private fun applyDynamicNavUpdate(pageId: String, animation: NavColorAnimation? = null) {
         val base = currentUIState ?: return
         if (base.pageId != pageId && activePageId != pageId) return
+        val ov = pageNavOverrides[pageId]
         val updatedNav = base.nav.copy(
-            backgroundColor = ov.backgroundColor ?: base.nav.backgroundColor,
-            textStyle = ov.textStyle ?: base.nav.textStyle,
-            loading = ov.loading ?: base.nav.loading,
+            backgroundColor = ov?.backgroundColor ?: base.nav.backgroundColor,
+            textStyle = ov?.textStyle ?: base.nav.textStyle,
+            loading = ov?.loading ?: base.nav.loading,
         )
         val updated = base.copy(
-            title = ov.title ?: base.title,
+            title = ov?.title ?: base.title,
             nav = updatedNav,
         )
         currentUIState = updated
-        pageContainerForNav(pageId)?.updateNav(updated.nav, updated.title, updated.canBack)
+        pageContainerForNav(pageId)?.updateNav(
+            updated.nav,
+            updated.title,
+            updated.canBack,
+            showHome = shouldShowHomeButton(pageId, updated.path, updated.canBack),
+            animation = animation,
+        )
         onUIState?.invoke(updated)
     }
 

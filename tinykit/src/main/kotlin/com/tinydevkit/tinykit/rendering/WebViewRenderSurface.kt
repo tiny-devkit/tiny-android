@@ -30,9 +30,8 @@ class WebViewRenderSurface(
     }
 
     override val rendererKind: String = "webview"
-    override val view: FrameLayout = FrameLayout(context).apply {
-        setBackgroundColor(Color.WHITE)
-    }
+    private val refreshLayout: PullDownRefreshLayout = PullDownRefreshLayout(context)
+    override val view: FrameLayout = refreshLayout
 
     override var onReady: (() -> Unit)? = null
     override var onFrame: ((String) -> Unit)? = null
@@ -45,6 +44,7 @@ class WebViewRenderSurface(
     private var ready = false
     private var bindSent = false
     private var destroyed = false
+    private var pullDownEventSeq = 0
     private val pendingFrames = ArrayDeque<String>()
     private val pendingHostEvents = ArrayDeque<String>()
 
@@ -54,13 +54,10 @@ class WebViewRenderSurface(
         pooled.delegate = this
 
         (webView.parent as? ViewGroup)?.removeView(webView)
-        view.addView(
-            webView,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT,
-            ),
-        )
+        refreshLayout.attachWebView(webView)
+        refreshLayout.onRefreshTriggered = {
+            emitPullDownRefreshFrame()
+        }
 
         if (pooled.prewarmed) {
             bindPageNow()
@@ -187,6 +184,74 @@ class WebViewRenderSurface(
         }
     }
 
+    override fun applyPageConfig(config: PageShellConfig) {
+        if (destroyed) return
+        mainHandler.post {
+            if (destroyed) return@post
+            refreshLayout.configure(config)
+        }
+        sendHostEvent(
+            "pageBehavior",
+            JSONObject().apply {
+                put("enablePullDownRefresh", config.enablePullDownRefresh)
+                put("onReachBottomDistance", config.onReachBottomDistance.toDouble())
+                put("disableScroll", config.disableScroll)
+                put("backgroundColor", config.backgroundColor)
+                put("nativePullDownRefresh", true)
+            },
+        )
+        sendHostEvent(
+            "pageBackground",
+            JSONObject().apply {
+                put("backgroundColor", config.backgroundColor)
+                put("backgroundColorTop", config.backgroundColorTop)
+                put("backgroundColorBottom", config.backgroundColorBottom)
+                put("backgroundTextStyle", config.backgroundTextStyle)
+            },
+        )
+    }
+
+    override fun setPullDownRefreshing(active: Boolean) {
+        if (destroyed) return
+        mainHandler.post {
+            if (destroyed) return@post
+            refreshLayout.setRefreshing(active)
+        }
+    }
+
+    override fun scrollTo(scrollTop: Double?, durationMs: Int, selector: String?, offsetTop: Double) {
+        if (destroyed) return
+        val payload = JSONObject().apply {
+            put("duration", maxOf(0, durationMs))
+            put("offsetTop", offsetTop)
+            if (scrollTop != null) put("scrollTop", scrollTop)
+            if (!selector.isNullOrEmpty()) put("selector", selector)
+        }
+        sendHostEvent("pageScrollTo", payload)
+    }
+
+    private fun emitPullDownRefreshFrame() {
+        if (destroyed) return
+        pullDownEventSeq += 1
+        val message = JSONObject().apply {
+            put("protocolVersion", 1)
+            put("messageId", "and-pdr-$pageId-$pullDownEventSeq")
+            put("kind", "event")
+            put("domain", "page")
+            put("method", "pullDownRefresh")
+            put("source", "render")
+            put("target", "host")
+            put("pageId", pageId)
+            put("payload", JSONObject())
+            put("timestamp", System.currentTimeMillis())
+        }
+        val frame = JSONObject().apply {
+            put("protocolVersion", 1)
+            put("messages", org.json.JSONArray().put(message))
+        }
+        onFrame?.invoke(frame.toString())
+    }
+
     override fun destroy() {
         if (destroyed) return
         destroyed = true
@@ -200,6 +265,7 @@ class WebViewRenderSurface(
         pooled.delegate = null
         pooled.onPrewarmedCallback = null
         mainHandler.post {
+            refreshLayout.release()
             webView.removeJavascriptInterface("TinyAndroidRender")
             webView.stopLoading()
             webView.loadUrl("about:blank")
