@@ -1,6 +1,7 @@
 package com.tinydevkit.tinykit.skyline
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
@@ -9,7 +10,16 @@ import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
+import android.graphics.SurfaceTexture
 import android.graphics.Typeface
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import java.io.InputStream
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.PI
@@ -50,9 +60,12 @@ private data class CanvasGraphicsState(
  * `Bitmap`s submitted to `SkylineTextureHost` and bound to Skyline nodes via
  * `setTextureId`. Mirrors iOS `SkylineCanvasRenderer.swift`.
  */
-class SkylineCanvasRenderer(
+internal class SkylineCanvasRenderer(
     private val textureHost: SkylineTextureHost,
     private val gateway: SkylinePageCommandGateway,
+    private val appId: String,
+    private val openAsset: (String) -> InputStream?,
+    private val codec: SkylineBridgeCodec,
 ) {
     private class CanvasSurfaceState(
         var bitmap: Bitmap,
@@ -79,8 +92,18 @@ class SkylineCanvasRenderer(
         }
     }
 
+    private val images = ConcurrentHashMap<String, Bitmap>()
+    private val loader = Executors.newSingleThreadExecutor()
+    private val handler = Handler(Looper.getMainLooper())
+    @Volatile
+    private var disposed = false
+
     private val canvasTextures = LinkedHashMap<String, Long>()
     private val canvasContexts = LinkedHashMap<String, CanvasSurfaceState>()
+    private val webglRenderer = SkylineWebGLRenderer(
+        headless = false,
+        imageLookup = { id -> images[id] },
+    )
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -92,11 +115,77 @@ class SkylineCanvasRenderer(
         xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
     }
 
+    private fun ensureTextureMain(nodeId: String): Long {
+        canvasTextures[nodeId]?.let { return it }
+        val registered = textureHost.registerTexture()
+        if (registered < 0L) return -1L
+        canvasTextures[nodeId] = registered
+        gateway.setTextureId(nodeId, registered)
+        return registered
+    }
+
+    private fun ensureSurfaceTexture(nodeId: String): SurfaceTexture? {
+        if (disposed) return null
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            val texId = ensureTextureMain(nodeId)
+            return if (texId >= 0L) textureHost.surfaceTexture(texId) else null
+        }
+        var result: SurfaceTexture? = null
+        val latch = CountDownLatch(1)
+        handler.post {
+            try {
+                if (!disposed) {
+                    val texId = ensureTextureMain(nodeId)
+                    if (texId >= 0L) {
+                        result = textureHost.surfaceTexture(texId)
+                    }
+                }
+            } finally {
+                latch.countDown()
+            }
+        }
+        runCatching { latch.await(2, TimeUnit.SECONDS) }
+        return result
+    }
+
+    fun webglSync(payload: JSONObject): JSONObject {
+        if (disposed) {
+            return JSONObject().put("ok", false).put("consumed", true).put("value", JSONObject.NULL)
+        }
+        val nodeId = payload.optString("viewId", "").ifEmpty { payload.optString("canvasId", "") }
+        if (nodeId.isEmpty()) {
+            return JSONObject().put("ok", false).put("consumed", true).put("value", JSONObject.NULL)
+        }
+        val surfaceTexture = ensureSurfaceTexture(nodeId)
+        return webglRenderer.syncQuery(nodeId, payload, surfaceTexture)
+    }
+
     fun receiveCanvas(payload: String) {
         val obj = runCatching { JSONObject(payload) }.getOrNull() ?: return
         val nodeId = obj.optString("viewId", "").ifEmpty { obj.optString("canvasId", "") }
         if (nodeId.isEmpty()) return
 
+        when (obj.optString("kind")) {
+            "image" -> {
+                loadImage(obj, nodeId)
+                return
+            }
+            "webgl" -> {
+                val texId = ensureTextureMain(nodeId)
+                if (texId < 0L) return
+                val st = textureHost.surfaceTexture(texId)
+                webglRenderer.enqueueBatch(nodeId, obj, st)
+                return
+            }
+            "release" -> {
+                webglRenderer.releaseCanvas(nodeId)
+                canvasContexts.remove(nodeId)?.recycle()
+                canvasTextures.remove(nodeId)?.let { textureHost.unregisterTexture(it) }
+                return
+            }
+            "ops" -> Unit
+            else -> return
+        }
         var width = max(1, obj.optDouble("width", 300.0).toInt())
         var height = max(1, obj.optDouble("height", 150.0).toInt())
         val ops = obj.optJSONArray("ops")
@@ -110,13 +199,8 @@ class SkylineCanvasRenderer(
             }
         }
 
-        val texId = canvasTextures[nodeId] ?: run {
-            val registered = textureHost.registerTexture()
-            if (registered < 0L) return
-            canvasTextures[nodeId] = registered
-            gateway.setTextureId(nodeId, registered)
-            registered
-        }
+        val texId = ensureTextureMain(nodeId)
+        if (texId < 0L) return
 
         val existing = canvasContexts[nodeId]
         val state = if (existing != null && existing.width == width && existing.height == height) {
@@ -146,7 +230,34 @@ class SkylineCanvasRenderer(
         textureHost.submitBitmap(texId, state.bitmap)
     }
 
+    private fun loadImage(command: JSONObject, canvasId: String) {
+        val id = command.getString("imageId")
+        val uri = Uri.parse(command.optString("src"))
+        val prefix = "/apps/$appId/assets/"
+        val path = uri.path.orEmpty()
+        loader.execute {
+            val bitmap = if (uri.scheme == "tinyapp" && uri.host == "app" &&
+                path.startsWith(prefix) && path.split('/').none { it == ".." }) {
+                runCatching {
+                    openAsset("assets/" + path.removePrefix(prefix))?.use { BitmapFactory.decodeStream(it) }
+                }.getOrNull()
+            } else null
+            handler.post {
+                if (disposed) { bitmap?.recycle(); return@post }
+                if (bitmap != null) images[id] = bitmap
+                codec.sendMessage("event", "canvas", "imageResult", JSONObject()
+                    .put("canvasId", canvasId).put("imageId", id).put("loaded", bitmap != null)
+                    .put("width", bitmap?.width ?: 0).put("height", bitmap?.height ?: 0))
+            }
+        }
+    }
+
     fun dispose() {
+        disposed = true
+        webglRenderer.dispose()
+        loader.shutdownNow()
+        images.values.forEach { it.recycle() }
+        images.clear()
         for (texId in canvasTextures.values) {
             textureHost.unregisterTexture(texId)
         }
@@ -293,6 +404,20 @@ class SkylineCanvasRenderer(
                 canvas.rotate(deg)
             }
 
+            "drawImage" -> {
+                val image = images[op.optString(1)] ?: return
+                val cropped = op.length() == 10
+                val offset = if (cropped) 6 else 2
+                val x = num(offset)
+                val y = num(offset + 1)
+                val w = if (op.length() == 4) image.width.toFloat() else num(offset + 2)
+                val h = if (op.length() == 4) image.height.toFloat() else num(offset + 3)
+                val src = if (cropped) android.graphics.Rect(num(2).toInt(), num(3).toInt(),
+                    (num(2) + num(4)).toInt(), (num(3) + num(5)).toInt()) else null
+                val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+                paint.alpha = (255 * state.graphics.alpha).toInt().coerceIn(0, 255)
+                canvas.drawBitmap(image, src, RectF(x, y, x + w, y + h), paint)
+            }
             "fillRect" -> {
                 val x = num(1)
                 val y = num(2)

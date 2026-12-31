@@ -121,6 +121,9 @@ class SkylineRenderSurface(
         canvasRenderer = SkylineCanvasRenderer(
             textureHost = session.textureHost,
             gateway = gateway,
+            appId = appId,
+            openAsset = { assetProvider.openAppStream(appId, it) },
+            codec = codec,
         )
 
         SkylineEnginePool.registerPageRoute(pageId, windowId, numericPageId)
@@ -149,6 +152,13 @@ class SkylineRenderSurface(
                 canvasRenderer.receiveCanvas(payload)
             }
         }
+    }
+
+    fun webglSync(payload: JSONObject): JSONObject {
+        if (destroyed) {
+            return JSONObject().put("ok", false).put("consumed", true).put("value", JSONObject.NULL)
+        }
+        return canvasRenderer.webglSync(payload)
     }
 
     override fun sendHostEvent(name: String, payload: JSONObject) {

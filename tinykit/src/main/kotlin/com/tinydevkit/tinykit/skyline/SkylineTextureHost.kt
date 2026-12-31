@@ -3,6 +3,7 @@ package com.tinydevkit.tinykit.skyline
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PorterDuff
+import android.graphics.SurfaceTexture
 import android.view.Surface
 import io.flutter.view.TextureRegistry
 
@@ -55,6 +56,9 @@ class SkylineTextureHost(
             }
         }
     }
+
+    fun surfaceTexture(textureId: Long): SurfaceTexture? =
+        entries[textureId]?.textureEntry?.surfaceTexture()
 
     fun unregisterTexture(textureId: Long) {
         val entry = entries.remove(textureId) ?: return
