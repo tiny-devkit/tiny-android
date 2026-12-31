@@ -26,6 +26,7 @@ import com.tinydevkit.tinykit.service.TinyBase64
 import com.tinydevkit.tinykit.service.V8ServiceEngine
 import com.tinydevkit.tinykit.skyline.SkylineEnginePool
 import com.tinydevkit.tinykit.skyline.SkylineRenderSurface
+import com.tinydevkit.tinykit.skyline.SkylineWebGLRenderer
 import com.tinydevkit.tinykit.skyline.SkylineWindowSession
 import com.tinydevkit.tinykit.ui.NativePickerDialog
 import okhttp3.Call
@@ -108,12 +109,15 @@ class HostCoreRuntime(
     )
 
     private val activeHttpCalls = ConcurrentHashMap<String, Call>()
-    private val surfaces = LinkedHashMap<String, TinyRenderSurface>()
+    private val surfaces = ConcurrentHashMap<String, TinyRenderSurface>()
     private val pageContainers = LinkedHashMap<String, TinyPageContainerView>()
     private val pageNavOverrides = HashMap<String, NavOverride>()
     private val deferredDestroyIds = LinkedHashSet<String>()
 
+    @Volatile
     private var activePageId: String? = null
+    @Volatile
+    private var webViewWebGLValidator: SkylineWebGLRenderer? = null
     private var initialPageId: String? = null
     private var displayedStack: List<String> = emptyList()
     private var pendingBackTransition = false
@@ -336,6 +340,8 @@ class HostCoreRuntime(
         pickerColumns.clear()
         for (call in activeHttpCalls.values) call.cancel()
         activeHttpCalls.clear()
+        webViewWebGLValidator?.dispose()
+        webViewWebGLValidator = null
         for (surface in surfaces.values) {
             surface.destroy()
         }
@@ -996,6 +1002,7 @@ class HostCoreRuntime(
                 "fs.rmdir" -> fsRmdir(params)
                 "fs.copyFile" -> fsCopyFile(params)
                 "fs.rename" -> fsRename(params)
+                "canvas.webglSync" -> handleWebGLSyncCall(params)
                 else -> return JSONObject().put("error", "unsupported sync host method: $method").toString()
             }
             result.toString()
@@ -1512,9 +1519,30 @@ class HostCoreRuntime(
         }
     }
 
+    private fun handleWebGLSyncCall(params: JSONObject): JSONObject {
+        val targetPageId = params.optString("pageId").ifEmpty { activePageId.orEmpty() }
+        val skyline = surfaces[targetPageId] as? SkylineRenderSurface
+        if (skyline != null) {
+            return skyline.webglSync(params)
+        }
+        val canvasId = params.optString("canvasId").ifEmpty { "canvas" }
+        val validator = webViewWebGLValidator ?: synchronized(this) {
+            webViewWebGLValidator ?: SkylineWebGLRenderer(headless = true).also {
+                webViewWebGLValidator = it
+            }
+        }
+        return validator.syncQuery("$targetPageId:$canvasId", params, null)
+    }
+
     private fun dispatchCanvasPayload(payload: String) {
         val parsed = runCatching { JSONObject(payload) }.getOrNull() ?: return
         val targetPageId = parsed.optString("pageId").ifEmpty { activePageId.orEmpty() }
+        if (parsed.optString("kind") == "release") {
+            val canvasId = parsed.optString("canvasId")
+            if (canvasId.isNotEmpty()) {
+                webViewWebGLValidator?.releaseCanvas("$targetPageId:$canvasId")
+            }
+        }
         surfaces[targetPageId]?.receiveCanvas(payload)
     }
 
