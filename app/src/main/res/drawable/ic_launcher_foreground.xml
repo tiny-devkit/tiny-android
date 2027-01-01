@@ -4,15 +4,15 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Tiny logo scaled from 64x64 viewBox into the 72x72 adaptive safe zone (offset 18, scale 1.125) -->
-    <!-- Top-left hollow rounded square: x=30.375, y=30.375, w=20.25, h=20.25, r=5.0625 -->
+    <!-- Canonical Tiny logo (tiny/assets/logo.png) scaled into the 72x72 adaptive safe zone (offset 18, scale 1.125) -->
+    <!-- Top-left hollow rounded square: x=35.505, y=32.6925, w=14.0625, h=14.0625, r=2.8125 -->
     <path
         android:fillColor="#00000000"
         android:strokeColor="#9FC3B8"
-        android:strokeWidth="2.7"
-        android:pathData="M35.4375,30.375 L45.5625,30.375 A5.0625,5.0625 0 0 1 50.625,35.4375 L50.625,45.5625 A5.0625,5.0625 0 0 1 45.5625,50.625 L35.4375,50.625 A5.0625,5.0625 0 0 1 30.375,45.5625 L30.375,35.4375 A5.0625,5.0625 0 0 1 35.4375,30.375 Z" />
-    <!-- Bottom-right solid rounded square: x=54, y=54, w=24.75, h=24.75, r=7.3125 -->
+        android:strokeWidth="1.85625"
+        android:pathData="M38.3175,32.6925 L46.755,32.6925 A2.8125,2.8125 0 0 1 49.5675,35.505 L49.5675,43.9425 A2.8125,2.8125 0 0 1 46.755,46.755 L38.3175,46.755 A2.8125,2.8125 0 0 1 35.505,43.9425 L35.505,35.505 A2.8125,2.8125 0 0 1 38.3175,32.6925 Z" />
+    <!-- Bottom-right solid rounded square: x=52.875, y=51.46875, w=24.890625, h=24.890625, r=6.75 -->
     <path
         android:fillColor="#9FC3B8"
-        android:pathData="M61.3125,54 L71.4375,54 A7.3125,7.3125 0 0 1 78.75,61.3125 L78.75,71.4375 A7.3125,7.3125 0 0 1 71.4375,78.75 L61.3125,78.75 A7.3125,7.3125 0 0 1 54,71.4375 L54,61.3125 A7.3125,7.3125 0 0 1 61.3125,54 Z" />
+        android:pathData="M59.625,51.46875 L71.015625,51.46875 A6.75,6.75 0 0 1 77.765625,58.21875 L77.765625,69.609375 A6.75,6.75 0 0 1 71.015625,76.359375 L59.625,76.359375 A6.75,6.75 0 0 1 52.875,69.609375 L52.875,58.21875 A6.75,6.75 0 0 1 59.625,51.46875 Z" />
 </vector>
